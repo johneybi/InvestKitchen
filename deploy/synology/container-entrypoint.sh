@@ -99,7 +99,7 @@ for mode in "$MONITOR_WRITES" "$SESSION_MATERIALIZATION"; do
 done
 
 # Release builds select this at source, so both images use the same deployment environment.
-CORE_ROLLBACK_READ_ONLY=1
+CORE_ROLLBACK_READ_ONLY=0
 SESSION_ARGS=""
 if [ "$CORE_ROLLBACK_READ_ONLY" = "1" ]; then
     WRITE_ARGS="--read-only-stores"
