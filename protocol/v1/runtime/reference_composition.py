@@ -7,7 +7,7 @@ import sys
 import uuid
 import time
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
@@ -63,7 +63,19 @@ from protocol.v1.runtime.opinion_weighting import (
     build_weighting_update_preview,
     get_opinion_weighting_result,
 )
-from protocol.v1.security.trusted_approval import TrustedApprovalStore
+from protocol.v1.runtime.monitor_registry import (
+    MonitorRegistryError,
+    MonitorRegistryStore,
+    apply_monitor_update,
+    build_monitor_update_preview,
+)
+from protocol.v1.runtime.session_materializer import (
+    SessionMaterializationError,
+    apply_session_materialization,
+    build_session_materialization_preview,
+    trading_material_session_dates,
+)
+from protocol.v1.security.trusted_approval import ApprovalRejected, TrustedApprovalStore
 
 
 MarketHandler = Callable[[dict[str, Any]], dict[str, Any]]
@@ -117,6 +129,8 @@ class _ConnectorWriteCoordinator:
         plan_portfolio_stores: dict[str, AdvisoryPlanStore] | None = None,
         plan_preview_ttl_seconds: int = 300,
         opinion_weighting: OpinionWeightingStore | None = None,
+        monitor_registry: MonitorRegistryStore | None = None,
+        session_exchange_root: Path | None = None,
     ) -> None:
         self.native_store = native_store
         self.native_knowledge = native_knowledge
@@ -132,6 +146,8 @@ class _ConnectorWriteCoordinator:
                              portfolio_stores=plan_portfolio_stores, preview_ttl_seconds=plan_preview_ttl_seconds)
                              if advisory_plans is not None else None)
         self.opinion_weighting = opinion_weighting
+        self.monitor_registry = monitor_registry
+        self.session_exchange_root = session_exchange_root
         self.pending: dict[str, dict[str, Any]] = {}
         self.consumed: set[str] = set()
 
@@ -249,6 +265,19 @@ class _ConnectorWriteCoordinator:
         if result.get("replayed") is True:
             raise ConnectorWriteRejected("write_replay_detected")
         generation_id = str(result["generation_id"])
+        followups = {}
+        if self.session_exchange_root is not None and self.handlers().get("preview_session_materialization"):
+            session_dates = trading_material_session_dates(preview["preview"]["canonical_payload"])
+            sessions = []
+            for session_date in session_dates:
+                try:
+                    sessions.append(self.preview_session_materialization({"session_date": session_date}))
+                except ConnectorWriteRejected as exc:
+                    sessions.append({
+                        "status": "blocked", "session_date": session_date,
+                        "error_code": exc.code, **({"details": exc.details} if exc.details else {}),
+                    })
+            followups = {"session_materialization": {"required": bool(session_dates), "sessions": sessions}}
         return {
             "status": "applied",
             "preview_id": preview_id,
@@ -259,6 +288,7 @@ class _ConnectorWriteCoordinator:
                 "generation_id": self.native_knowledge.latest_generation_id(),
                 "matches": self.native_knowledge.latest_generation_id() == generation_id,
             },
+            **followups,
         }
 
     def preview_portfolio(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -595,6 +625,167 @@ class _ConnectorWriteCoordinator:
         result = apply_weighting_update(self.opinion_weighting, pending["preview"])
         return {**result, "preview_id": preview_id}
 
+    def _verify_connector_confirmation(
+        self, payload: dict[str, Any], pending: dict[str, Any], *,
+        action: str, target: dict[str, str], base_version: str | None,
+    ) -> None:
+        confirmation = payload.get("confirmation")
+        if confirmation != pending["confirmation"]:
+            raise ConnectorWriteRejected("confirmation_mismatch")
+        preview_id = str(payload["preview_id"])
+        preview = pending["preview"]
+        envelope = {
+            "operation": {"action": action, "target": target, "state": "awaiting_approval"},
+            "approval_required": True,
+            "apply_state": "not_applied",
+            "preview": {
+                "preview_id": preview_id,
+                "action": action,
+                "target": target,
+                "base_version": base_version,
+                "canonical_payload": preview,
+                "payload_digest": digest(preview),
+                "expires_at": timepoint(pending["expires_at"].isoformat()),
+            },
+        }
+        try:
+            approval = self.approval_store.issue(
+                envelope,
+                principal=self.principal,
+                grant=self.grant,
+                interaction_ref="mcp-confirmation:" + digest([preview_id, confirmation])[:24],
+                approval_method="mcp_explicit_confirmation",
+            )
+        except ApprovalRejected as exc:
+            raise ConnectorWriteRejected(exc.code) from exc
+        verification = self.approval_store.verify(approval, self.principal, self.grant)
+        if verification.get("verified") is not True or not verification.get("verification_ref"):
+            raise ConnectorWriteRejected("trusted_approval_required")
+
+    def preview_monitor_update(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.monitor_registry is None:
+            raise ConnectorWriteRejected("monitor_update_unavailable")
+        self._authorize("monitor.update")
+        update = payload.get("update")
+        if not isinstance(update, dict):
+            raise ConnectorWriteRejected("monitor_update_invalid")
+        try:
+            preview = build_monitor_update_preview(self.monitor_registry, update)
+        except MonitorRegistryError as exc:
+            raise ConnectorWriteRejected(exc.code) from exc
+        preview_id = "monitor-preview:" + uuid.uuid4().hex
+        preview["preview_id"] = preview_id
+        self._register(preview_id, {
+            "kind": "monitor_update",
+            "preview": preview,
+            "confirmation": preview["confirmation"],
+            "expires_at": _utc_now() + timedelta(minutes=5),
+        })
+        return {
+            "status": "review_required",
+            "preview_id": preview_id,
+            "candidate_digest": preview["candidate_digest"],
+            "action": preview["action"],
+            "monitor_id": preview["monitor_id"],
+            "next_monitor": deepcopy(preview["next_monitor"]),
+            "confirmation": preview["confirmation"],
+        }
+
+    def apply_monitor_update(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.monitor_registry is None:
+            raise ConnectorWriteRejected("monitor_update_unavailable")
+        self._authorize("monitor.update", approve=True)
+        preview_id = str(payload.get("preview_id") or "")
+        pending = self._consume_pending(preview_id, "monitor_update")
+        preview = pending["preview"]
+        self._verify_connector_confirmation(
+            payload, pending, action="monitor.update", target={"monitor_id": preview["monitor_id"]},
+            base_version=preview["base_digest"],
+        )
+        try:
+            result = apply_monitor_update(self.monitor_registry, preview)
+        except MonitorRegistryError as exc:
+            raise ConnectorWriteRejected(exc.code) from exc
+        return {**result, "preview_id": preview_id}
+
+    def preview_session_materialization(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.session_exchange_root is None:
+            raise ConnectorWriteRejected("session_materialization_unavailable")
+        self._authorize("session.materialize")
+        session_date = str(payload.get("session_date") or "")
+        if not session_date:
+            raise ConnectorWriteRejected("session_materialization_date_invalid")
+        try:
+            preview = build_session_materialization_preview(
+                self.native_knowledge,
+                session_date=session_date,
+                exchange_root=self.session_exchange_root,
+                candidate_symbols=(
+                    [str(value) for value in payload.get("candidate_symbols") or []]
+                    if "candidate_symbols" in payload else None
+                ),
+                candidate_selections=(
+                    [dict(value) for value in payload.get("candidate_selections") or []]
+                    if "candidate_selections" in payload else None
+                ),
+            )
+        except SessionMaterializationError as exc:
+            raise ConnectorWriteRejected(exc.code, details=exc.details) from exc
+        if preview["status"] == "already_current":
+            return {
+                "status": "already_current",
+                "session_date": preview["session_date"],
+                "base_generation_id": preview["base_generation_id"],
+                "candidate_symbols": preview["candidate_symbols"],
+                "candidate_selections": preview.get("candidate_selections", []),
+                "candidate_selection": preview["candidate_selection"],
+                "selected_claim_count": preview["selected_claim_count"],
+                "changes": preview["changes"],
+            }
+        preview_id = "session-materialization:" + digest([preview["plan_digest"], uuid.uuid4().hex])[:24]
+        self._register(preview_id, {
+            "kind": "session_materialization",
+            "preview": preview,
+            "confirmation": preview["confirmation"],
+            "expires_at": _utc_now() + timedelta(minutes=5),
+        })
+        return {
+            "status": "review_required",
+            "preview_id": preview_id,
+            "session_date": preview["session_date"],
+            "plan_digest": preview["plan_digest"],
+            "base_generation_id": preview["base_generation_id"],
+            "candidate_symbols": preview["candidate_symbols"],
+            "candidate_selections": preview.get("candidate_selections", []),
+            "candidate_selection": preview["candidate_selection"],
+            "selected_claim_count": preview["selected_claim_count"],
+            "changes": preview["changes"],
+            "confirmation": preview["confirmation"],
+        }
+
+    def apply_session_materialization(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.session_exchange_root is None:
+            raise ConnectorWriteRejected("session_materialization_unavailable")
+        self._authorize("session.materialize", approve=True)
+        preview_id = str(payload.get("preview_id") or "")
+        pending = self._consume_pending(preview_id, "session_materialization")
+        preview = pending["preview"]
+        self._verify_connector_confirmation(
+            payload, pending, action="session.materialize", target={"session_date": preview["session_date"]},
+            base_version=preview["base_generation_id"],
+        )
+        try:
+            result = apply_session_materialization(
+                preview,
+                self.native_knowledge,
+                exchange_root=self.session_exchange_root,
+            )
+        except SessionMaterializationError as exc:
+            if exc.code == "session_materialization_preview_stale":
+                raise ConnectorWriteRejected("preview_stale") from exc
+            raise ConnectorWriteRejected(exc.code, details=exc.details) from exc
+        return {**result, "preview_id": preview_id}
+
     def handlers(self) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
         permissions = {str(value) for value in self.grant.get("permissions") or []}
         allowlist = {str(value) for value in self.grant.get("tool_allowlist") or []}
@@ -636,6 +827,16 @@ class _ConnectorWriteCoordinator:
                 result["preview_opinion_weighting_update"] = self.preview_opinion_weighting_update
             if "operation.approve" in permissions and allowed("apply_opinion_weighting_update"):
                 result["apply_opinion_weighting_update"] = self.apply_opinion_weighting_update
+        if self.monitor_registry is not None and "monitor.update" in permissions:
+            if allowed("preview_monitor_update"):
+                result["preview_monitor_update"] = self.preview_monitor_update
+            if "operation.approve" in permissions and allowed("apply_monitor_update"):
+                result["apply_monitor_update"] = self.apply_monitor_update
+        if self.session_exchange_root is not None and "session.materialize" in permissions:
+            if allowed("preview_session_materialization"):
+                result["preview_session_materialization"] = self.preview_session_materialization
+            if "operation.approve" in permissions and allowed("apply_session_materialization"):
+                result["apply_session_materialization"] = self.apply_session_materialization
         return result
 
 
@@ -817,12 +1018,22 @@ def build_reference_gateway(
     account_observation_policy_file: Path | None = None,
     account_observation_key_file: Path | None = None,
     account_observation_read_only: bool = False,
+    session_exchange_root: Path | None = None,
 ) -> ReadOnlyGatewayFacade:
     if read_only_stores and (write_principal is not None or write_grant is not None):
         raise ValueError("Read-only stores cannot receive write authority")
     runtime_root = runtime_root.resolve()
     legacy_workspace = legacy_workspace.resolve() if legacy_workspace is not None else None
     personal_data_root = personal_data_root.expanduser().resolve() if personal_data_root is not None else None
+    if session_exchange_root is not None:
+        session_exchange_root = session_exchange_root.resolve()
+        protected = (runtime_root, legacy_workspace, personal_data_root, native_store_root,
+                     advisory_state_root, advisory_plan_root, portfolio_checkpoint_root, approval_store_root)
+        for root in (path.resolve() for path in protected if path is not None):
+            if session_exchange_root.is_relative_to(root) or root.is_relative_to(session_exchange_root):
+                raise ValueError("Session exchange must be separate from Core code and stores")
+        if not session_exchange_root.is_dir():
+            raise ValueError("Session exchange root is unavailable")
     market_handlers: dict[str, MarketHandler] | None = None
     if market_provider == "none":
         market_handlers = None
@@ -862,6 +1073,7 @@ def build_reference_gateway(
     advisory_policies: AdvisoryPolicyStore | None = None
     advisory_plans: AdvisoryPlanStore | None = None
     opinion_weighting: OpinionWeightingStore | None = None
+    monitor_registry: MonitorRegistryStore | None = None
     personal_store: PersonalDataStore | None = None
     configured_portfolio_ids: list[str] = []
     plan_portfolio_stores: dict[str, AdvisoryPlanStore] = {}
@@ -871,6 +1083,7 @@ def build_reference_gateway(
         candidate_policies = AdvisoryPolicyStore(root / "policies")
         candidate_plans = AdvisoryPlanStore(root / "plans", read_only=read_only_stores)
         candidate_opinion_weighting = OpinionWeightingStore(root / "opinion-weighting")
+        monitor_registry = MonitorRegistryStore(root / "monitors", read_only=read_only_stores)
         if candidate_open_items.exists():
             candidate_open_items.validate()
             open_items = candidate_open_items
@@ -1058,6 +1271,8 @@ def build_reference_gateway(
             plan_portfolio_stores=plan_portfolio_stores,
             plan_preview_ttl_seconds=plan_preview_ttl_seconds,
             opinion_weighting=opinion_weighting,
+            monitor_registry=monitor_registry,
+            session_exchange_root=session_exchange_root,
         )
         connector_handlers = coordinator.handlers()
         connector_review = coordinator.review
@@ -1116,4 +1331,5 @@ def build_reference_gateway(
         plan_history_reader=(lambda **kwargs: get_plan_history(plan_store_for(kwargs["portfolio_id"]), **kwargs)) if advisory_plans is not None else None,
         plan_store=advisory_plans,
         account_state_reader=account_read,
+        monitor_reader=monitor_registry.list_monitors if monitor_registry is not None else None,
     )

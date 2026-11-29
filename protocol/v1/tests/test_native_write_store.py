@@ -411,6 +411,8 @@ def test_write_apply_surface_still_excludes_decision_and_transaction_mutations()
         "apply_policy_update",
         "apply_opinion_weighting_update",
         "apply_plan_update",
+        "apply_monitor_update",
+        "apply_session_materialization",
     }
     assert "record_decision" not in by_name
     assert "record_transaction" not in by_name

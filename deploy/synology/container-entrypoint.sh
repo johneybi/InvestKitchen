@@ -11,6 +11,8 @@ CONNECTOR_WRITES=${INVESTKITCHEN_CONNECTOR_WRITES:-disabled}
 POLICY_WRITES=${INVESTKITCHEN_POLICY_WRITES:-disabled}
 PLAN_WRITES=${INVESTKITCHEN_PLAN_WRITES:-disabled}
 OPINION_WRITES=${INVESTKITCHEN_OPINION_WRITES:-disabled}
+MONITOR_WRITES=${INVESTKITCHEN_MONITOR_WRITES:-disabled}
+SESSION_MATERIALIZATION=${INVESTKITCHEN_SESSION_MATERIALIZATION:-disabled}
 MARKET_PROVIDER=${INVESTKITCHEN_MARKET_PROVIDER:-none}
 MARKET_SECRET_FILE=${INVESTKITCHEN_MARKET_SECRET_FILE:-/run/secrets/toss_market_readonly}
 ACCOUNT_SYNC=${INVESTKITCHEN_ACCOUNT_SYNC:-disabled}
@@ -86,7 +88,32 @@ case "$OPINION_WRITES" in
     ;;
 esac
 
-if [ "$CONNECTOR_WRITES" = "enabled" ] || [ "$ACCOUNT_SYNC" = "enabled" ] || [ "$POLICY_WRITES" = "enabled" ] || [ "$PLAN_WRITES" = "enabled" ] || [ "$OPINION_WRITES" = "enabled" ]; then
+for mode in "$MONITOR_WRITES" "$SESSION_MATERIALIZATION"; do
+  case "$mode" in
+    enabled|disabled) ;;
+    *)
+      echo "InvestKitchen runtime configuration error: unsupported monitor or session mode" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# Release builds select this at source, so both images use the same deployment environment.
+CORE_ROLLBACK_READ_ONLY=1
+SESSION_ARGS=""
+if [ "$CORE_ROLLBACK_READ_ONLY" = "1" ]; then
+    WRITE_ARGS="--read-only-stores"
+elif [ "$SESSION_MATERIALIZATION" = "enabled" ]; then
+    SESSION_EXCHANGE_ROOT=/var/lib/trademind/session-exchange
+    if [ "${INVESTKITCHEN_SESSION_EXCHANGE_BOUND:-}" != "configured" ] || [ ! -d "$SESSION_EXCHANGE_ROOT" ] || [ ! -w "$SESSION_EXCHANGE_ROOT" ]; then
+      echo "InvestKitchen runtime configuration error: session exchange unavailable" >&2
+      exit 2
+    fi
+    SESSION_ARGS="--session-exchange-root $SESSION_EXCHANGE_ROOT"
+fi
+
+if [ "$CORE_ROLLBACK_READ_ONLY" = "0" ] && { [ "$CONNECTOR_WRITES" = "enabled" ] || [ "$ACCOUNT_SYNC" = "enabled" ] || [ "$POLICY_WRITES" = "enabled" ] || [ "$PLAN_WRITES" = "enabled" ] || [ "$OPINION_WRITES" = "enabled" ] \
+    || [ "$MONITOR_WRITES" = "enabled" ] || [ "$SESSION_MATERIALIZATION" = "enabled" ]; }; then
     WRITE_PRINCIPAL=/tmp/investkitchen-write-principal.json
     WRITE_GRANT=/tmp/investkitchen-write-grant.json
     python3 - "$PERSONAL_DATA_ROOT/personal-data-manifest.json" "$WRITE_PRINCIPAL" "$WRITE_GRANT" <<'PY'
@@ -131,6 +158,12 @@ if os.environ.get("INVESTKITCHEN_PLAN_WRITES", "disabled") == "enabled":
 if os.environ.get("INVESTKITCHEN_OPINION_WRITES", "disabled") == "enabled":
     permissions.extend(["opinion.update", "operation.approve"])
     allowlist.extend(["preview_opinion_weighting_update", "apply_opinion_weighting_update"])
+if os.environ.get("INVESTKITCHEN_MONITOR_WRITES", "disabled") == "enabled":
+    permissions.extend(["monitor.update", "operation.approve"])
+    allowlist.extend(["preview_monitor_update", "apply_monitor_update"])
+if os.environ.get("INVESTKITCHEN_SESSION_MATERIALIZATION", "disabled") == "enabled":
+    permissions.extend(["session.materialize", "operation.approve"])
+    allowlist.extend(["preview_session_materialization", "apply_session_materialization"])
 permissions = sorted(set(permissions))
 allowlist = list(dict.fromkeys(allowlist))
 
@@ -195,7 +228,7 @@ case "$MARKET_PROVIDER" in
     ;;
 esac
 
-MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS --manifest /app/protocol/v1/fixtures/full-reference.instance.json"
+MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS $SESSION_ARGS --manifest /app/protocol/v1/fixtures/full-reference.instance.json"
 
 exec /usr/bin/tunnel-client-runtime run \
   --control-plane.tunnel-id "$TRADEMIND_TUNNEL_ID" \

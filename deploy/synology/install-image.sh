@@ -59,6 +59,42 @@ if [ -z "$IMAGE_REF" ]; then
   exit 2
 fi
 
+# The exchange survives image changes and must use its own existing directory.
+SESSION_MODE=$(sed -n 's/^INVESTKITCHEN_SESSION_MATERIALIZATION=//p' "$ENV_FILE" | tail -n 1)
+EXCHANGE=$(sed -n 's/^INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT=//p' "$ENV_FILE" | tail -n 1)
+if [ "$SESSION_MODE" = "enabled" ] || [ -n "$EXCHANGE" ]; then
+  case "$EXCHANGE" in
+    /*) ;;
+    *) echo "Core session exchange requires a separate absolute host directory." >&2; exit 2 ;;
+  esac
+  EXCHANGE_REAL=$(CDPATH='' cd "$EXCHANGE" 2>/dev/null && pwd -P) || {
+    echo "Core session exchange host directory does not exist." >&2
+    exit 2
+  }
+  [ "$EXCHANGE_REAL" != "/" ] || {
+    echo "Core session exchange must be a dedicated directory." >&2
+    exit 2
+  }
+  for kind in PERSONAL_DATA STATE BACKUP; do
+    STORE=$(sed -n "s/^TRADEMIND_${kind}_ROOT=//p" "$ENV_FILE" | tail -n 1)
+    if [ -z "$STORE" ]; then
+      case "$kind" in
+        PERSONAL_DATA) STORE="$ROOT/runtime-data/personal" ;;
+        STATE) STORE="$ROOT/runtime-data/state" ;;
+        BACKUP) STORE="$ROOT/runtime-data/backups" ;;
+      esac
+    fi
+    STORE_REAL=$(CDPATH='' cd "$STORE" 2>/dev/null && pwd -P) || exit 2
+    [ "$STORE_REAL" != "/" ] || exit 2
+    case "$EXCHANGE_REAL/|$STORE_REAL/" in
+      "$STORE_REAL/"*'|'*|*'|'"$EXCHANGE_REAL/"*)
+        echo "Core session exchange overlaps a protected store." >&2
+        exit 2
+        ;;
+    esac
+  done
+fi
+
 # Load the exact prebuilt image; production Synology does not build it.
 LOAD_OUT=$(mktemp /tmp/trademind-docker-load.XXXXXX)
 PREFLIGHT_OUT=$(mktemp /tmp/trademind-mcp-preflight.XXXXXX)

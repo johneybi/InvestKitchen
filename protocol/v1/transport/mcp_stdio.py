@@ -48,6 +48,11 @@ _SERVER_INFO_META = "io.modelcontextprotocol/serverInfo"
 _TOOL_CAPABILITY = {
     "get_capabilities": None,
     "list_portfolios": None,
+    "list_monitors": None,
+    "preview_monitor_update": None,
+    "apply_monitor_update": None,
+    "preview_session_materialization": None,
+    "apply_session_materialization": None,
     "get_portfolio_state": "portfolio.state",
     "get_account_state": "account.state",
     "get_open_items": "openitem.current",
@@ -79,6 +84,10 @@ _TOOL_CAPABILITY = {
 }
 
 _CONNECTOR_WRITE_TOOLS = {
+    "preview_monitor_update",
+    "apply_monitor_update",
+    "preview_session_materialization",
+    "apply_session_materialization",
     "preview_plan_update",
     "apply_plan_update",
     "preview_knowledge_update",
@@ -374,6 +383,8 @@ def main() -> int:
     parser.add_argument("--historical-transaction-root", type=Path)
     parser.add_argument("--portfolio-checkpoint-root", type=Path)
     parser.add_argument("--approval-store-root", type=Path)
+    parser.add_argument("--session-exchange-root", type=Path)
+    parser.add_argument("--read-only-stores", action="store_true")
     parser.add_argument("--write-principal", type=Path)
     parser.add_argument("--write-grant", type=Path)
     args = parser.parse_args()
@@ -415,6 +426,8 @@ def main() -> int:
             historical_transaction_root=args.historical_transaction_root,
             portfolio_checkpoint_root=args.portfolio_checkpoint_root,
             approval_store_root=args.approval_store_root,
+            session_exchange_root=args.session_exchange_root,
+            read_only_stores=args.read_only_stores,
             write_principal=write_principal,
             write_grant=write_grant,
             account_bindings=account_bindings,

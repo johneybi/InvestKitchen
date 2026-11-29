@@ -17,6 +17,8 @@ _ACTION_PERMISSION = {
     "decision.create": "decision.create",
     "transaction.record": "transaction.record",
     "knowledge.commit": "knowledge.commit",
+    "monitor.update": "monitor.update",
+    "session.materialize": "session.materialize",
 }
 
 

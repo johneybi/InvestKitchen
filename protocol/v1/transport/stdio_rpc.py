@@ -128,6 +128,8 @@ class LocalToolRouter:
         }
 
     def _runtime_available(self, name: str) -> bool:
+        if name == "list_monitors":
+            return self.gateway.monitor_reader is not None
         if name == "get_account_state":
             return self.gateway.account_state_reader is not None
         if name == "get_plan_history":
@@ -145,6 +147,10 @@ class LocalToolRouter:
             "apply_policy_update",
             "preview_opinion_weighting_update",
             "apply_opinion_weighting_update",
+            "preview_monitor_update",
+            "apply_monitor_update",
+            "preview_session_materialization",
+            "apply_session_materialization",
         }:
             return self.gateway.connector_tool_ready(name)
         return True
@@ -164,6 +170,20 @@ class LocalToolRouter:
             return self.gateway.get_capabilities()
         if name == "list_portfolios":
             return self.gateway.list_portfolios()
+        if name == "list_monitors":
+            return self.gateway.list_monitors(include_disabled=arguments.get("include_disabled", True))
+        if name == "preview_monitor_update":
+            return self.gateway.preview_monitor_update(arguments["update"])
+        if name == "apply_monitor_update":
+            return self.gateway.apply_monitor_update(arguments["preview_id"], arguments["confirmation"])
+        if name == "preview_session_materialization":
+            return self.gateway.preview_session_materialization(
+                arguments["session_date"],
+                candidate_symbols=arguments.get("candidate_symbols"),
+                candidate_selections=arguments.get("candidate_selections"),
+            )
+        if name == "apply_session_materialization":
+            return self.gateway.apply_session_materialization(arguments["preview_id"], arguments["confirmation"])
         if name == "get_portfolio_state":
             return self.gateway.get_portfolio_state(arguments["portfolio_id"])
         if name == "get_account_state":
