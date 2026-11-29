@@ -367,6 +367,99 @@ class SessionAuthorityProducer:
         self._events: list[AuthorityEvent] = []
         self._context_events: list[AuthorityEvent] = []
 
+    @classmethod
+    def from_exchange(cls, exchange_root: Path, session_date: str) -> "SessionAuthorityProducer":
+        """Rehydrate an already-published InvestKitchen exchange fail-closed.
+
+        The loader is intentionally strict: only this producer identity/release,
+        exact indexed manifest/payload bytes, and valid authority/context chains
+        are accepted.  It is used by incremental Knowledge materialization so a
+        later invocation can append amendments/context without rewriting the
+        original SessionBrief.
+        """
+
+        producer = cls(session_date)
+        target = exchange_root.expanduser() / producer.session_date
+        if not target.exists():
+            return producer
+        if target.is_symlink() or not target.is_dir():
+            raise SessionAuthorityContractError("existing exchange session target is unsafe")
+        index = _load_json(target / "index.json")
+        descriptor = _load_json(target / "exchange.json")
+        for metadata in (index, descriptor):
+            if (
+                metadata.get("package_id") != PACKAGE_ID
+                or metadata.get("producer_id") != PRODUCER_ID
+                or metadata.get("producer_release") != PRODUCER_RELEASE
+                or metadata.get("session_date") != producer.session_date
+            ):
+                raise SessionAuthorityContractError("existing exchange producer/session identity is incompatible")
+        if descriptor.get("events") != index.get("events") or descriptor.get("artifacts") != index.get("artifacts"):
+            raise SessionAuthorityContractError("existing exchange descriptor disagrees with index")
+        raw_events = index.get("events")
+        if not isinstance(raw_events, list):
+            raise SessionAuthorityContractError("existing exchange inventory is invalid")
+        authority: list[AuthorityEvent] = []
+        contexts: list[AuthorityEvent] = []
+        for item in raw_events:
+            if not isinstance(item, Mapping):
+                raise SessionAuthorityContractError("existing exchange event inventory is invalid")
+            manifest_rel = item.get("manifest_path")
+            payload_rel = item.get("payload_path")
+            if not isinstance(manifest_rel, str) or not isinstance(payload_rel, str):
+                raise SessionAuthorityContractError("existing exchange event path is invalid")
+            manifest_path = target / manifest_rel
+            payload_path = target / payload_rel
+            for path in (manifest_path, payload_path):
+                try:
+                    relative = path.relative_to(target)
+                except ValueError as exc:
+                    raise SessionAuthorityContractError("existing exchange event path escapes root") from exc
+                if ".." in relative.parts or path.is_symlink() or not path.is_file():
+                    raise SessionAuthorityContractError("existing exchange event artifact is unsafe")
+            manifest_bytes = manifest_path.read_bytes()
+            payload_bytes = payload_path.read_bytes()
+            if item.get("manifest_sha256") != sha256_bytes(manifest_bytes) or item.get("manifest_bytes") != len(manifest_bytes):
+                raise SessionAuthorityContractError("existing exchange manifest integrity failed")
+            if item.get("payload_sha256") != sha256_bytes(payload_bytes) or item.get("payload_bytes") != len(payload_bytes):
+                raise SessionAuthorityContractError("existing exchange payload integrity failed")
+            try:
+                manifest = json.loads(manifest_bytes.decode("utf-8"))
+                payload = json.loads(payload_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise SessionAuthorityContractError("existing exchange event JSON is invalid") from exc
+            if not isinstance(manifest, dict) or not isinstance(payload, dict):
+                raise SessionAuthorityContractError("existing exchange event JSON is invalid")
+            event = AuthorityEvent(manifest, payload, manifest_bytes, payload_bytes)
+            _validate_event(event)
+            if (
+                item.get("event_type") != manifest.get("event_type")
+                or item.get("event_id") != manifest.get("event_id")
+                or item.get("event_hash") != manifest.get("event_hash")
+                or item.get("stream_id") != manifest.get("stream_id")
+                or item.get("sequence") != manifest.get("sequence")
+            ):
+                raise SessionAuthorityContractError("existing exchange index/event identity mismatch")
+            if manifest["event_type"] == "MaterialContext":
+                contexts.append(event)
+            else:
+                authority.append(event)
+        authority.sort(key=lambda event: int(event.manifest["sequence"]))
+        contexts.sort(key=lambda event: int(event.manifest["sequence"]))
+        if authority:
+            _validate_chain(authority, producer.session_date)
+        elif contexts:
+            raise SessionAuthorityContractError("context exchange exists without authority")
+        if contexts:
+            _validate_context_chain(
+                contexts,
+                producer.session_date,
+                authority_event_ids={event.manifest["event_id"] for event in authority},
+            )
+        producer._events = authority
+        producer._context_events = contexts
+        return producer
+
     @property
     def events(self) -> tuple[AuthorityEvent, ...]:
         """Return the authority stream for backward-compatible callers."""

@@ -27,6 +27,194 @@
       "output_contract": "portfolio-scope-list"
     },
     {
+      "name": "list_monitors",
+      "description": "List persistent market monitors defined in InvestKitchen, including explicit-symbol price alerts and current-session candidate monitors.",
+      "read_only": true,
+      "open_world": false,
+      "required_permissions": [],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "include_disabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_contract": "monitor-registry"
+    },
+    {
+      "name": "preview_monitor_update",
+      "description": "Preview creation, replacement, or disabling of one persistent market monitor without mutating the active monitor registry.",
+      "read_only": true,
+      "destructive": false,
+      "required_permissions": [
+        "monitor.update"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "update"
+        ],
+        "properties": {
+          "update": {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "enum": [
+                  "upsert",
+                  "disable"
+                ]
+              },
+              "monitor": {
+                "type": "object"
+              },
+              "monitor_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_contract": "connector-write-result"
+    },
+    {
+      "name": "apply_monitor_update",
+      "description": "Apply the exact staged monitor update after explicit confirmation and verify the persistent monitor registry read-back.",
+      "read_only": false,
+      "destructive": false,
+      "requires_confirmation": true,
+      "required_permissions": [
+        "monitor.update",
+        "operation.approve"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "preview_id",
+          "confirmation"
+        ],
+        "properties": {
+          "preview_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirmation": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_contract": "connector-write-result"
+    },
+    {
+      "name": "preview_session_materialization",
+      "description": "Compile canonical Knowledge for one explicit KRX session date into a bounded append-only SessionBrief/SessionBriefAmendment/MaterialContext plan without publishing it.",
+      "read_only": true,
+      "destructive": false,
+      "required_permissions": [
+        "session.materialize"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_date"
+        ],
+        "properties": {
+          "session_date": {
+            "type": "string",
+            "format": "date"
+          },
+          "candidate_symbols": {
+            "type": "array",
+            "description": "Optional caller-selected canonical KRX symbols. Each symbol must be explicitly referenced by same-session canonical Knowledge. Omit this field to auto-promote only claims explicitly tagged as trading material.",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9]{6}$"
+            },
+            "maxItems": 30,
+            "uniqueItems": true
+          },
+          "candidate_selections": {
+            "type": "array",
+            "description": "Optional claim-bound semantic selections for theme-level trading material. The caller supplies the canonical KRX symbol and the exact same-session canonical trading_material claim IDs that support that selection. The backend validates those claims and never infers a symbol. Mutually exclusive with candidate_symbols.",
+            "items": {
+              "type": "object",
+              "required": [
+                "symbol",
+                "claim_ids"
+              ],
+              "properties": {
+                "symbol": {
+                  "type": "string",
+                  "pattern": "^[0-9]{6}$"
+                },
+                "claim_ids": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 30,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "maxItems": 30,
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_contract": "connector-write-result"
+    },
+    {
+      "name": "apply_session_materialization",
+      "description": "Publish the exact previously staged same-session Knowledge materialization plan after explicit confirmation, preserving the append-only Session Authority exchange.",
+      "read_only": false,
+      "destructive": false,
+      "requires_confirmation": true,
+      "required_permissions": [
+        "session.materialize",
+        "operation.approve"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "preview_id",
+          "confirmation"
+        ],
+        "properties": {
+          "preview_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirmation": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_contract": "connector-write-result"
+    },
+    {
       "name": "get_portfolio_state",
       "description": "Read the Portfolio view for one authorized portfolio_id from list_portfolios: accounts, holdings, costs, valuation, cash, source dates and gaps. Approved automatic broker observations are refreshed when needed and reflected in enabled accounts without per-refresh approval; other accounts retain saved checkpoint facts. 내 계좌 목록·보유 상태를 조회합니다. Preserve each account's observation times, partial coverage and stale warnings. Use returned account IDs with get_account_state for a direct linked-broker read.",
       "read_only": true,

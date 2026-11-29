@@ -30,6 +30,9 @@ services:
       INVESTKITCHEN_POLICY_WRITES: ${INVESTKITCHEN_POLICY_WRITES:-disabled}
       INVESTKITCHEN_PLAN_WRITES: ${INVESTKITCHEN_PLAN_WRITES:-disabled}
       INVESTKITCHEN_OPINION_WRITES: ${INVESTKITCHEN_OPINION_WRITES:-disabled}
+      INVESTKITCHEN_MONITOR_WRITES: ${INVESTKITCHEN_MONITOR_WRITES:-disabled}
+      INVESTKITCHEN_SESSION_MATERIALIZATION: ${INVESTKITCHEN_SESSION_MATERIALIZATION:-disabled}
+      INVESTKITCHEN_SESSION_EXCHANGE_BOUND: ${INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT:+configured}
       INVESTKITCHEN_MARKET_PROVIDER: ${INVESTKITCHEN_MARKET_PROVIDER:-none}
       INVESTKITCHEN_MARKET_SECRET_FILE: /run/secrets/toss_market_readonly
       INVESTKITCHEN_ACCOUNT_SYNC: ${INVESTKITCHEN_ACCOUNT_SYNC:-disabled}
@@ -68,6 +71,7 @@ services:
       - personal_data:/var/lib/trademind/personal:ro
       - runtime_state:/var/lib/trademind/state
       - runtime_backups:/var/lib/trademind/backups
+      - ${INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT:-session_exchange}:/var/lib/trademind/session-exchange
     networks:
       - egress
     healthcheck:
@@ -97,6 +101,7 @@ secrets:
     file: ${INVESTKITCHEN_NHPLUG_ACCOUNT_SECRET_HOST_FILE:-./nhplug-account-readonly.example.json}
 
 volumes:
+  session_exchange:
   personal_data:
     driver: local
     driver_opts:

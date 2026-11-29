@@ -154,6 +154,7 @@ class ReadOnlyGatewayFacade:
         plan_history_reader: Callable[..., dict[str, Any]] | None = None,
         plan_store: Any = None,
         account_state_reader: Callable[..., dict[str, Any]] | None = None,
+        monitor_reader: Callable[..., list[dict[str, Any]]] | None = None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.manifest = load_instance_manifest(manifest) if isinstance(manifest, Path) else manifest
@@ -164,6 +165,7 @@ class ReadOnlyGatewayFacade:
         self.plan_history_reader = plan_history_reader
         self.plan_store = plan_store
         self.account_state_reader = account_state_reader
+        self.monitor_reader = monitor_reader
         self.portfolio_ids = sorted({str(value) for value in (portfolio_ids or []) if str(value)})
 
     def _capability_row(self, capability: str) -> dict[str, Any] | None:
@@ -288,6 +290,14 @@ class ReadOnlyGatewayFacade:
             "scope_source": "server_configured_personal_scope",
         }
 
+    def list_monitors(self, *, include_disabled: bool = True) -> dict[str, Any]:
+        rows = self.monitor_reader(include_disabled=include_disabled) if self.monitor_reader is not None else []
+        return {
+            "protocol_version": PROTOCOL_VERSION,
+            "monitors": _public_data(rows),
+            "count": len(rows),
+        }
+
     def get_current_knowledge(self, *, max_outlook: int = 20) -> dict[str, Any]:
         return self._invoke("knowledge.current", {"max_outlook": max_outlook})
 
@@ -300,6 +310,26 @@ class ReadOnlyGatewayFacade:
     def apply_knowledge_update(self, preview_id: str, confirmation: str) -> dict[str, Any]:
         return self._invoke_connector(
             "apply_knowledge_update",
+            {"preview_id": preview_id, "confirmation": confirmation},
+        )
+
+    def preview_session_materialization(
+        self,
+        session_date: str,
+        *,
+        candidate_symbols: list[str] | None = None,
+        candidate_selections: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"session_date": session_date}
+        if candidate_symbols is not None:
+            payload["candidate_symbols"] = list(candidate_symbols)
+        if candidate_selections is not None:
+            payload["candidate_selections"] = [dict(value) for value in candidate_selections]
+        return self._invoke_connector("preview_session_materialization", payload)
+
+    def apply_session_materialization(self, preview_id: str, confirmation: str) -> dict[str, Any]:
+        return self._invoke_connector(
+            "apply_session_materialization",
             {"preview_id": preview_id, "confirmation": confirmation},
         )
 
@@ -409,6 +439,16 @@ class ReadOnlyGatewayFacade:
         if self.plan_history_reader is None:
             return {"status": "unavailable", "reason": "plan_history_unavailable"}
         return _public_data(self.plan_history_reader(portfolio_id=portfolio_id, plan_id=plan_id, limit=limit))
+
+    def preview_monitor_update(self, update: dict[str, Any]) -> dict[str, Any]:
+        return self._invoke_connector("preview_monitor_update", {"update": update})
+
+    def apply_monitor_update(self, preview_id: str, confirmation: str) -> dict[str, Any]:
+        return self._invoke_connector(
+            "apply_monitor_update",
+            {"preview_id": preview_id, "confirmation": confirmation},
+        )
+
 
     def preview_plan_update(self, update: dict[str, Any]) -> dict[str, Any]:
         return self._invoke_connector("preview_plan_update", {"update": update})

@@ -103,6 +103,11 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
     assert names == {
         "get_capabilities",
         "list_portfolios",
+        "list_monitors",
+        "preview_monitor_update",
+        "apply_monitor_update",
+        "preview_session_materialization",
+        "apply_session_materialization",
         "get_portfolio_state",
         "get_account_state",
         "get_open_items",
@@ -149,6 +154,7 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
         if tool["name"] not in {
             "apply_knowledge_update", "apply_portfolio_update", "apply_account_sync",
             "apply_policy_update", "apply_opinion_weighting_update", "apply_plan_update",
+            "apply_monitor_update", "apply_session_materialization",
         }
     )
 

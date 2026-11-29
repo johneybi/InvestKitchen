@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://investkitchen.local/protocol/v1/schemas/monitor-definition.schema.json",
+  "title": "Monitor Definition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "monitor_id", "title", "status", "source", "rule", "delivery", "source_ref", "created_at", "updated_at"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "monitor_id": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{3,128}$"},
+    "title": {"type": "string", "minLength": 1, "maxLength": 160},
+    "status": {"enum": ["active", "disabled"]},
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "symbols"],
+          "properties": {
+            "kind": {"const": "symbols"},
+            "symbols": {"type": "array", "minItems": 1, "maxItems": 30, "uniqueItems": true, "items": {"type": "string", "pattern": "^[0-9]{6}$"}}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "session_scope"],
+          "properties": {
+            "kind": {"const": "session_candidates"},
+            "session_scope": {"const": "current"}
+          }
+        }
+      ]
+    },
+    "rule": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "direction", "price", "trigger_mode"],
+          "properties": {
+            "kind": {"const": "price_threshold"},
+            "direction": {"enum": ["above", "below"]},
+            "price": {"type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$"},
+            "trigger_mode": {"enum": ["crossing", "while_true"]}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "window_minutes", "min_price_change_pct", "volume_baseline_bars", "min_volume_ratio", "cooldown_seconds", "repeat_while_true"],
+          "properties": {
+            "kind": {"const": "momentum_volume"},
+            "window_minutes": {"type": "integer", "minimum": 1, "maximum": 30},
+            "min_price_change_pct": {"type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$"},
+            "volume_baseline_bars": {"type": "integer", "minimum": 3, "maximum": 60},
+            "min_volume_ratio": {"type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$"},
+            "cooldown_seconds": {"type": "integer", "minimum": 0, "maximum": 3600},
+            "repeat_while_true": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channels"],
+      "properties": {
+        "channels": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"enum": ["telegram"]}}
+      }
+    },
+    "source_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+    "note": {"type": "string", "maxLength": 1000},
+    "created_at": {"$ref": "common.schema.json#/$defs/timePoint"},
+    "updated_at": {"$ref": "common.schema.json#/$defs/timePoint"}
+  }
+}
