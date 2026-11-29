@@ -119,7 +119,7 @@ def normalize_monitor(value: Mapping[str, Any], *, now: datetime | None = None) 
         raise MonitorRegistryError("monitor_rule_invalid")
     kind = str(rule.get("kind") or "")
     if kind == "price_threshold":
-        if set(rule) - {"kind", "direction", "price", "trigger_mode"}:
+        if set(rule) - {"kind", "direction", "price", "trigger_mode", "trigger_on_start"}:
             raise MonitorRegistryError("monitor_rule_invalid")
         direction = str(rule.get("direction") or "")
         if direction not in {"above", "below"}:
@@ -133,6 +133,12 @@ def normalize_monitor(value: Mapping[str, Any], *, now: datetime | None = None) 
             "price": _positive_decimal(rule.get("price")),
             "trigger_mode": trigger_mode,
         }
+        if "trigger_on_start" in rule:
+            trigger_on_start = rule["trigger_on_start"]
+            if not isinstance(trigger_on_start, bool):
+                raise MonitorRegistryError("monitor_rule_invalid")
+            # Keep older records byte-equivalent for the registry digest.
+            normalized_rule["trigger_on_start"] = trigger_on_start
     elif kind == "momentum_volume":
         allowed_rule = {
             "kind", "window_minutes", "min_price_change_pct", "volume_baseline_bars",
