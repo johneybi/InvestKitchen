@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import copy
-import fcntl
 import hashlib
 import json
 import os
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
 from protocol.v1.adapters.common import canonical_json, digest, result_envelope, timepoint
+from protocol.v1.runtime.journal_lock import journal_lock
 
 
 class OpinionWeightingError(ValueError):
@@ -85,22 +84,15 @@ def validate_opinion_weighting_config(config: Any) -> dict[str, Any]:
 
 
 class OpinionWeightingStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, read_only: bool = False) -> None:
+        self.read_only = read_only
         self.root = root.expanduser().resolve()
         self.config_path = self.root / "config.json"
         self.manifest_path = self.root / "manifest.json"
         self.lock_path = self.root / ".opinion-weighting.lock"
 
-    @contextmanager
     def _locked(self, *, exclusive: bool):
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "r+") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return journal_lock(self.root, self.lock_path, exclusive=exclusive, read_only=self.read_only)
 
     def exists(self) -> bool:
         return self.config_path.is_file() and self.manifest_path.is_file()

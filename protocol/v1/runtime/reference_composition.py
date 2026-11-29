@@ -1080,9 +1080,9 @@ def build_reference_gateway(
     if advisory_state_root is not None:
         root = advisory_state_root.resolve()
         candidate_open_items = OpenItemStore(root / "open-items")
-        candidate_policies = AdvisoryPolicyStore(root / "policies")
+        candidate_policies = AdvisoryPolicyStore(root / "policies", read_only=read_only_stores)
         candidate_plans = AdvisoryPlanStore(root / "plans", read_only=read_only_stores)
-        candidate_opinion_weighting = OpinionWeightingStore(root / "opinion-weighting")
+        candidate_opinion_weighting = OpinionWeightingStore(root / "opinion-weighting", read_only=read_only_stores)
         monitor_registry = MonitorRegistryStore(root / "monitors", read_only=read_only_stores)
         if candidate_open_items.exists():
             candidate_open_items.validate()

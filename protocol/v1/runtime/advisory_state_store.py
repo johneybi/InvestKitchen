@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import fcntl
 import json
 import os
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +10,7 @@ from protocol.v1.adapters.common import PROTOCOL_VERSION, canonical_json, digest
 
 
 from protocol.v1.runtime.advisory_plan_store import AdvisoryPlanStore
+from protocol.v1.runtime.journal_lock import journal_lock
 
 
 STORE_SCHEMA_VERSION = 1
@@ -71,7 +70,8 @@ class OpenItemStore:
 
 
 class AdvisoryPolicyStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, read_only: bool = False) -> None:
+        self.read_only = read_only
         self.root = root.expanduser().resolve()
         self.manifest_path = self.root / "manifest.json"
         self.policies_path = self.root / "policies.json"
@@ -83,16 +83,8 @@ class AdvisoryPolicyStore:
     def lock_path(self) -> Path:
         return self.root / ".policy-store.lock"
 
-    @contextmanager
     def _locked(self, *, exclusive: bool):
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "r+") as handle:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return journal_lock(self.root, self.lock_path, exclusive=exclusive, read_only=self.read_only)
 
     @staticmethod
     def _validate_rows(policies: Any) -> list[dict[str, Any]]:

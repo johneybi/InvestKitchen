@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from protocol.v1.runtime.advisory_policy_update import (
 )
 from protocol.v1.adapters.common import canonical_json
 from protocol.v1.runtime.advisory_state_store import AdvisoryPolicyStore
+from protocol.v1.runtime.reference_composition import build_reference_gateway
 from protocol.v1.runtime.opinion_weighting import (
     OpinionWeightingError,
     OpinionWeightingStore,
@@ -219,7 +222,6 @@ def test_opinion_consensus_keeps_missing_anchor_weight_in_reserve() -> None:
 
 
 def test_mcp_policy_and_opinion_updates_preview_apply_readback(tmp_path: Path) -> None:
-    from protocol.v1.runtime.reference_composition import build_reference_gateway
     from protocol.v1.transport.mcp_stdio import TradeMindMCPServer
     from protocol.v1.tests.test_mcp_write_surface import _call, _grant, _principal
 
@@ -270,3 +272,39 @@ def test_mcp_policy_and_opinion_updates_preview_apply_readback(tmp_path: Path) -
     assert weight_apply["status"] == "applied"
     current_weight = gateway.get_opinion_weighting()
     assert current_weight["data"]["user_preferences"]["speaker_multipliers"]["Analyst B"] == 1.2
+
+
+def test_read_only_gateway_reads_existing_advisory_locks(tmp_path: Path, monkeypatch) -> None:
+    seeded_policy = _policy_store(tmp_path)
+    seeded_policy.validate()
+    advisory = tmp_path / "advisory-state"
+    seeded_opinion = OpinionWeightingStore(advisory / "opinion-weighting")
+    seeded_opinion.initialize(_config(), source_ref="fixture:read-only")
+    existing_inodes = {
+        path: path.stat().st_ino for path in (seeded_policy.lock_path, seeded_opinion.lock_path)
+    }
+    original_open = os.open
+
+    def enforce_read_only_mount(path, flags, *args, **kwargs):
+        if Path(path).is_relative_to(advisory) and flags & (os.O_ACCMODE | os.O_CREAT | os.O_TRUNC):
+            raise OSError(errno.EROFS, "synthetic read-only advisory mount")
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", enforce_read_only_mount)
+    runtime = Path(__file__).resolve().parents[3]
+    gateway = build_reference_gateway(
+        runtime_root=runtime,
+        manifest=runtime / "protocol/v1/fixtures/full-reference.instance.json",
+        advisory_state_root=advisory,
+        read_only_stores=True,
+    )
+
+    assert gateway.get_current_policy("portfolio-a")["data"]["policies"][0]["policy_id"] == "policy:portfolio-a:fixture-v1"
+    assert gateway.get_opinion_weighting()["data"]["policy_version"] == "fixture-v1"
+    policy_reader = AdvisoryPolicyStore(seeded_policy.root, read_only=True)
+    policies = policy_reader.list_policies()
+    with pytest.raises(PermissionError):
+        policy_reader.replace_policies(policies, expected_digest="unused", mutation={})
+    with pytest.raises(PermissionError):
+        OpinionWeightingStore(seeded_opinion.root, read_only=True).initialize(_config(), source_ref="fixture:denied")
+    assert {path: path.stat().st_ino for path in existing_inodes} == existing_inodes
