@@ -12,8 +12,10 @@ from jsonschema import Draft202012Validator, ValidationError
 from mcp.server.auth.provider import AccessToken
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade
-from protocol.v1.security.oauth_resource import OAuthResourceConfig, READ_SCOPE, ReadGrant
+from protocol.v1.runtime.strategy_draft import READ_PERMISSION, StrategyDraftStore
+from protocol.v1.security.oauth_resource import OAuthResourceConfig, READ_SCOPE, ReadGrant, StrategyDraftAccountScope
 from protocol.v1.transport.stdio_rpc import LocalToolRouter, RequestError
+from protocol.v1.transport.strategy_draft_tools import DRAFT_TOOLS, READ_DRAFT
 
 
 READ_TOOLS = {
@@ -24,6 +26,7 @@ READ_TOOLS = {
     "get_account_state": "account.state",
     "get_active_plans": "plan.active",
     "get_plan_history": None,
+    READ_DRAFT: None,
     "get_current_knowledge": "knowledge.current",
     "get_knowledge_generation": None,
     "search_knowledge": "knowledge.search",
@@ -79,15 +82,18 @@ def _context_input(capability: str, payload: dict[str, Any], request: dict[str, 
 
 
 class RemoteReadSurface:
-    def __init__(self, gateway: ReadOnlyGatewayFacade, config: OAuthResourceConfig) -> None:
+    def __init__(self, gateway: ReadOnlyGatewayFacade, config: OAuthResourceConfig, *,
+                 strategy_drafts: StrategyDraftStore | None = None) -> None:
         self.gateway = gateway
         self.config = config
+        self.strategy_drafts = strategy_drafts
         self.router = LocalToolRouter(gateway)
         for grant in config.grants:
             if not set(grant.portfolio_scope).issubset(gateway.portfolio_ids):
                 raise ValueError("Grant portfolio scope is not configured in the runtime")
         self.schemas = {name: copy.deepcopy(self.router.tools[name]["input_schema"])
                         for name in READ_TOOLS if name in self.router.tools}
+        self.schemas[READ_DRAFT] = copy.deepcopy(DRAFT_TOOLS[READ_DRAFT]["inputSchema"])
         context = self.schemas["build_decision_context"]
         context["properties"]["request"] = _request_schema()
         context["properties"]["request"]["properties"]["requested_context"] = {
@@ -123,22 +129,26 @@ class RemoteReadSurface:
     def tool_names(self, grant: ReadGrant) -> set[str]:
         capabilities = {row["capability"]: row["client_usable"]
                         for row in self.gateway.get_capabilities()["capabilities"]}
-        return {name for name, capability in READ_TOOLS.items()
-                if name in self.router.available_tool_names()
-                and self.router.tools[name].get("read_only") is True
-                and set(self.router.tools[name]["required_permissions"]).issubset(grant.permissions)
-                and (capability is None or capabilities.get(capability) is True)}
+        available = self.router.available_tool_names()
+        names = {name for name, capability in READ_TOOLS.items()
+                 if name in available
+                 and self.router.tools[name].get("read_only") is True
+                 and set(self.router.tools[name]["required_permissions"]).issubset(grant.permissions)
+                 and (capability is None or capabilities.get(capability) is True)}
+        if self.strategy_drafts is not None and READ_PERMISSION in grant.permissions:
+            names.add(READ_DRAFT)
+        return names
 
     def list_tools(self, token: AccessToken | None) -> list[dict[str, Any]]:
         grant = self.grant(token)
         return [{
             "name": name,
-            "description": self.router.tools[name]["description"],
+            "description": (DRAFT_TOOLS[READ_DRAFT] if name == READ_DRAFT else self.router.tools[name])["description"],
             "inputSchema": self.schemas[name],
             "annotations": {
                 "readOnlyHint": True, "destructiveHint": False,
                 "idempotentHint": True,
-                "openWorldHint": bool(self.router.tools[name].get("open_world")),
+                "openWorldHint": bool(self.router.tools.get(name, {}).get("open_world")),
             },
         } for name in sorted(self.tool_names(grant))]
 
@@ -152,6 +162,11 @@ class RemoteReadSurface:
         except ValidationError:
             raise ReadSurfaceError("Invalid tool arguments") from None
         arguments = copy.deepcopy(arguments)
+        if name == READ_DRAFT:
+            account = StrategyDraftAccountScope(portfolio_id=arguments["portfolio_id"], account_id=arguments["account_id"])
+            if account not in grant.strategy_draft_account_scope:
+                raise ReadSurfaceError("Requested account is not authorized")
+            return self.strategy_drafts.read(grant.subject, **arguments)
         if name in {"get_portfolio_state", "get_account_state", "get_active_plans", "get_plan_history"}:
             self._check_portfolio(grant, arguments["portfolio_id"])
         elif name == "build_decision_context":

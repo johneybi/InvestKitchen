@@ -1,0 +1,7 @@
+{
+  "subject_user_id": "user:investkitchen-owner",
+  "approval_origin": "https://approvals.example.invalid",
+  "browser_username": "replace-with-nas-operator",
+  "read_account_scope": [],
+  "save_account_scope": []
+}

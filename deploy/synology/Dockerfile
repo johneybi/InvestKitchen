@@ -31,6 +31,9 @@ WORKDIR /app
 COPY protocol /app/protocol
 COPY deploy/synology/container-entrypoint.sh /usr/local/bin/trademind-runtime-entrypoint
 
+RUN python3 -m pip install --no-cache-dir 'jsonschema==4.26.0' \
+    && PYTHONDONTWRITEBYTECODE=1 python3 -m protocol.v1.deployment.strategy_draft_tunnel --help >/dev/null
+
 RUN chmod 0555 /usr/local/bin/trademind-runtime-entrypoint \
     && find /app -type d -exec chmod 0555 {} \; \
     && find /app -type f -exec chmod 0444 {} \;

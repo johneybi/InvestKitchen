@@ -35,6 +35,8 @@ services:
       INVESTKITCHEN_MONITOR_WRITES: ${INVESTKITCHEN_MONITOR_WRITES:-disabled}
       INVESTKITCHEN_SESSION_MATERIALIZATION: ${INVESTKITCHEN_SESSION_MATERIALIZATION:-disabled}
       INVESTKITCHEN_SESSION_EXCHANGE_BOUND: ${INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT:+configured}
+      INVESTKITCHEN_STRATEGY_DRAFTS: ${INVESTKITCHEN_STRATEGY_DRAFTS:-disabled}
+      INVESTKITCHEN_STRATEGY_DRAFT_CONFIG_FILE: /run/secrets/strategy_draft_access
       INVESTKITCHEN_MARKET_PROVIDER: ${INVESTKITCHEN_MARKET_PROVIDER:-none}
       INVESTKITCHEN_MARKET_EDITION_READ: ${INVESTKITCHEN_MARKET_EDITION_READ:-disabled}
       INVESTKITCHEN_MARKET_SECRET_FILE: /run/secrets/toss_market_readonly
@@ -67,6 +69,11 @@ services:
         mode: 0400
       - source: nhplug_account_readonly
         target: nhplug_account_readonly
+        uid: "${TRADEMIND_RUNTIME_UID:-1000}"
+        gid: "${TRADEMIND_RUNTIME_GID:-1000}"
+        mode: 0400
+      - source: strategy_draft_access
+        target: strategy_draft_access
         uid: "${TRADEMIND_RUNTIME_UID:-1000}"
         gid: "${TRADEMIND_RUNTIME_GID:-1000}"
         mode: 0400
@@ -105,6 +112,9 @@ secrets:
     file: ${INVESTKITCHEN_TOSS_ACCOUNT_SECRET_HOST_FILE:-./toss-account-readonly.example.json}
   nhplug_account_readonly:
     file: ${INVESTKITCHEN_NHPLUG_ACCOUNT_SECRET_HOST_FILE:-./nhplug-account-readonly.example.json}
+  strategy_draft_access:
+    # The disabled profile uses an inert file already shipped in every Core archive.
+    file: ${INVESTKITCHEN_STRATEGY_DRAFT_CONFIG_HOST_FILE:-./account-bindings.example.json}
 
 volumes:
   disabled_market_editions:

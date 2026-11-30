@@ -14,6 +14,7 @@ from protocol.v1.adapters.common import PROTOCOL_VERSION, canonical_json, digest
 
 _ACTION_PERMISSION = {
     "plan.update": "plan.update",
+    "strategy_draft.save": "strategy_draft.save",
     "decision.create": "decision.create",
     "transaction.record": "transaction.record",
     "knowledge.commit": "knowledge.commit",

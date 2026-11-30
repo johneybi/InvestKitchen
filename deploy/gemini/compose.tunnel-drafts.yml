@@ -1,0 +1,17 @@
+# Optional overlay for the existing authenticated confirmed-write profile.
+services:
+  runtime:
+    environment:
+      INVESTKITCHEN_TUNNEL_DRAFT_APPROVALS: enabled
+    volumes:
+      - type: bind
+        source: ${INVESTKITCHEN_STRATEGY_DRAFT_CONFIG_HOST_FILE:?set the same private access file used by the tunnel}
+        target: /run/tunnel-drafts/access.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${INVESTKITCHEN_TUNNEL_DRAFT_REVIEW_HOST_ROOT:?set the tunnel state strategy-draft-reviews directory}
+        target: /var/lib/investkitchen/tunnel-draft-reviews
+        bind:
+          create_host_path: false

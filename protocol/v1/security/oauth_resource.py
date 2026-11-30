@@ -14,12 +14,21 @@ import jwt
 from mcp.server.auth.provider import AccessToken
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from protocol.v1.runtime.strategy_draft import ID_PATTERN, READ_PERMISSION
+
 
 READ_SCOPE = "investkitchen.read"
 ReadPermission = Literal[
     "system.capabilities.read", "portfolio.read", "knowledge.read",
-    "market.read", "decision.context.build", "plan.read",
+    "market.read", "decision.context.build", "plan.read", "strategy_draft.read",
 ]
+
+
+class StrategyDraftAccountScope(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    portfolio_id: str = Field(pattern=ID_PATTERN, max_length=160)
+    account_id: str = Field(pattern=ID_PATTERN, max_length=160)
 
 
 class ReadGrant(BaseModel):
@@ -29,6 +38,7 @@ class ReadGrant(BaseModel):
     client_id: str = Field(min_length=1)
     permissions: tuple[ReadPermission, ...] = Field(min_length=1)
     portfolio_scope: tuple[str, ...] = ()
+    strategy_draft_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
 
     @field_validator("portfolio_scope")
     @classmethod
@@ -36,6 +46,14 @@ class ReadGrant(BaseModel):
         if any(not value.strip() for value in values) or len(set(values)) != len(values):
             raise ValueError("Invalid portfolio scope")
         return values
+
+    @model_validator(mode="after")
+    def valid_draft_scope(self):
+        scope = self.strategy_draft_account_scope
+        if (bool(scope) != (READ_PERMISSION in self.permissions) or len(set(scope)) != len(scope)
+                or any(row.portfolio_id not in self.portfolio_scope for row in scope)):
+            raise ValueError("Strategy draft read permission requires explicit portfolio/account pairs")
+        return self
 
 
 class OAuthResourceConfig(BaseModel):
