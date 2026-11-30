@@ -1435,15 +1435,44 @@
     },
     {
       "name": "start_reflection",
-      "description": "Start a PRE or POST Reflection session, optionally linked to a DecisionContext by reference.",
+      "description": "Start a PRE or POST Reflection session, optionally linked to a DecisionContext by reference. For a short preopen or urgent before-action check, use mode=pre with brief_pre. Use relevant conditions from authorized context or this chat. The server can verify a supported Korean current-price threshold through its authorized quote source. Show the existing condition and returned signal status, ask at most one short question before action, then summarize in the reply. If the user chose a waiting or recheck condition, show it in the current reply. Sessions are conversation-only. For quote-only requests or when the user skips PRE, answer the underlying question directly without calling this tool.",
       "read_only": true,
+      "open_world": true,
       "required_permissions": ["reflection.session.start"],
       "input_schema": {
         "type": "object",
         "required": ["mode"],
         "properties": {
           "mode": {"type": "string", "enum": ["pre", "post"]},
-          "context_bundle": {"type": ["object", "null"]}
+          "context_bundle": {"type": ["object", "null"]},
+          "brief_pre": {
+            "type": "object",
+            "description": "Optional short PRE for mode=pre. Omit for detailed PRE or POST.",
+            "required": ["scenario"],
+            "properties": {
+              "scenario": {"type": "string", "enum": ["preopen", "before_action"]},
+              "considered_action": {"type": "string", "minLength": 1},
+              "trigger_reason": {"type": "string", "minLength": 1, "description": "Reason the user has already given for wanting to act now."},
+              "original_waiting_condition": {"type": "string", "minLength": 1, "description": "Relevant existing condition from this conversation or authorized context."},
+              "selected_waiting_condition": {"type": "string", "minLength": 1, "description": "Condition the user chose during this conversation. The response carries it in record_draft.waiting_conditions."},
+              "verify_current_quote": {
+                "type": "boolean",
+                "description": "Ask the server to check an existing current-price threshold through get_market_quote. Use the exact form '005930 현재가 >= 81000 KRW' in original_waiting_condition when it expresses the full condition. Supported operators are >, >=, < and <=. Other conditions, unavailable or unqualified observations return unverified."
+              },
+              "signal_observation": {
+                "type": ["object", "null"],
+                "description": "Deprecated compatibility input. The server derives signal status from its authorized quote read and ignores this object.",
+                "properties": {
+                  "condition": {"type": "string", "minLength": 1, "description": "Same text as original_waiting_condition."},
+                  "status": {"type": "string", "enum": ["confirmed", "not_met"]},
+                  "source_ref": {"type": "string", "minLength": 1, "description": "Public-facing source or edition reference."},
+                  "observed_at": {"type": "string", "format": "date-time"}
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
         },
         "additionalProperties": false
       },

@@ -32,6 +32,29 @@
     },
     "started_at": {"$ref": "common.schema.json#/$defs/timePoint"},
     "context_ref": {"type": ["string", "null"]},
+    "brief_pre": {
+      "description": "Optional conversation-only PRE. The server evaluates supported conditions against authorized market observations.",
+      "type": "object",
+      "required": ["scenario", "original_waiting_condition", "trigger_reason", "signal_status", "signal_observation"],
+      "properties": {
+        "scenario": {"enum": ["preopen", "before_action"]},
+        "original_waiting_condition": {"type": ["string", "null"], "minLength": 1},
+        "trigger_reason": {"type": ["string", "null"], "minLength": 1},
+        "signal_status": {"enum": ["confirmed", "not_met", "unverified"]},
+        "signal_observation": {
+          "type": ["object", "null"],
+          "required": ["status", "source_ref", "observed_at", "price"],
+          "properties": {
+            "status": {"enum": ["confirmed", "not_met"]},
+            "source_ref": {"type": "string", "minLength": 1},
+            "observed_at": {"type": "string", "format": "date-time"},
+            "price": {"type": "string", "description": "Observed price in KRW.", "minLength": 1}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "steps": {
       "type": "array",
       "minItems": 1,
