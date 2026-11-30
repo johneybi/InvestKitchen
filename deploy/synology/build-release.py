@@ -45,22 +45,22 @@ def selection():
     return source
 
 
-def core_archive_identity(archive, loaded_id, source):
+def synology_archive_identity(archive, loaded_id, source):
     """Use the config digest reported by the supported DSM Docker engine."""
     with tarfile.open(archive) as bundle:
         rows = json.load(bundle.extractfile("manifest.json"))
         index = json.load(bundle.extractfile("index.json"))
-        require(len(rows) == 1 and len(index["manifests"]) == 1, "expected a single Core image archive")
+        require(len(rows) == 1 and len(index["manifests"]) == 1, "expected a single Synology image archive")
         data = bundle.extractfile(rows[0]["Config"]).read()
         config_id = "sha256:" + sha256(data).hexdigest()
         config = json.loads(data)
         require(config["config"]["Labels"]["org.opencontainers.image.revision"] == source
                 and config["os"] == "linux" and config["architecture"] == "amd64",
-                "Core archive config has unexpected platform or revision")
+                "Synology archive config has unexpected platform or revision")
         manifest_id = index["manifests"][0]["digest"]
         require(manifest_id.startswith("sha256:") and SHA256.fullmatch(manifest_id[7:]),
-                "invalid Core image manifest digest")
-        require(loaded_id in (config_id, manifest_id), "builder loaded a different Core image")
+                "invalid Synology image manifest digest")
+        require(loaded_id in (config_id, manifest_id), "builder loaded a different Synology image")
         return config_id
 
 
@@ -124,8 +124,7 @@ def package(out):
         image,
     ], text=True).split()
     require(platform == "linux/amd64" and revision == source, "unexpected loaded image identity")
-    if target == "core":
-        image_id = core_archive_identity(archive, image_id, source)
+    image_id = synology_archive_identity(archive, image_id, source)
     (out / "manifest.json").write_text(json.dumps({
         "schema": 1, "repository": os.environ["GITHUB_REPOSITORY"].lower(), "run_id": run_id,
         "workflow_sha": os.environ["GITHUB_SHA"], "target": target, "source_sha": source,

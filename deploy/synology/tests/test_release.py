@@ -3,12 +3,14 @@
 import errno
 from hashlib import sha256
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
 import sys
+import tarfile
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
@@ -23,6 +25,9 @@ from release_github import GitHub  # noqa: E402
 spec = importlib.util.spec_from_file_location("release_cli", SCRIPTS / "deploy-release.py")
 cli = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cli)
+builder_spec = importlib.util.spec_from_file_location("release_builder", SCRIPTS / "build-release.py")
+builder = importlib.util.module_from_spec(builder_spec)
+builder_spec.loader.exec_module(builder)
 
 REPO = "fixture/investkitchen"
 BASE = "1" * 40
@@ -63,6 +68,27 @@ def test_public_status_xattr_errors_require_independent_dsm_check(monkeypatch, f
         with pytest.raises(OSError, match="xattr unavailable"):
             cli.check_status_acl(0, Path("/"), True)
         assert not calls
+
+
+def test_synology_bundle_uses_config_id_when_builder_reports_manifest_id(tmp_path):
+    config = json.dumps({"config": {"Labels": {"org.opencontainers.image.revision": NEXT}},
+                         "os": "linux", "architecture": "amd64"}).encode()
+    config_id = "sha256:" + sha256(config).hexdigest()
+    manifest_id = "sha256:" + "a" * 64
+    archive = tmp_path / "image.tar"
+    with tarfile.open(archive, "w") as bundle:
+        for name, content in {
+            "manifest.json": b'[{"Config":"config.json"}]',
+            "index.json": json.dumps({"manifests": [{"digest": manifest_id}]}).encode(),
+            "config.json": config,
+        }.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(content)
+            bundle.addfile(entry, io.BytesIO(content))
+    assert builder.synology_archive_identity(archive, config_id, NEXT) == config_id
+    assert builder.synology_archive_identity(archive, manifest_id, NEXT) == config_id
+    with pytest.raises(cli.ReleaseError, match="different Synology image"):
+        builder.synology_archive_identity(archive, "sha256:" + "b" * 64, NEXT)
 
 
 class Actions:
