@@ -333,6 +333,14 @@ class ReadOnlyGatewayFacade:
     def preview_knowledge_update(self, update: dict[str, Any]) -> dict[str, Any]:
         return self._invoke_connector("preview_knowledge_update", {"update": update})
 
+    def register_knowledge(self, update: dict[str, Any] | None = None, *, target_session_date: str | None = None, **note: Any) -> dict[str, Any]:
+        arguments = dict(note)
+        if update is not None:
+            arguments["update"] = update
+        if target_session_date is not None:
+            arguments["target_session_date"] = target_session_date
+        return self._invoke_connector("register_knowledge", arguments)
+
     def apply_knowledge_update(self, preview_id: str, confirmation: str) -> dict[str, Any]:
         return self._invoke_connector(
             "apply_knowledge_update",
