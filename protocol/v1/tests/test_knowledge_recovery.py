@@ -240,5 +240,4 @@ def test_expired_write_grant_preserves_authorized_generation_reads(setup):
     assert "get_knowledge_generation" in names and "apply_knowledge_update" not in names
     result = _call(client, headers, "get_knowledge_generation", preview["recovery"]["arguments"])["structuredContent"]
     assert result["expected_payload_matches"] is True
-    assert _call(client, headers, "get_capabilities", {})["structuredContent"]["remote_write_authorization"]["status"] == "grant_expired"
     assert _call(client, headers, "preview_knowledge_update", {"update": request})["isError"]

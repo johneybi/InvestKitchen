@@ -83,6 +83,7 @@ WORKFLOWS = {
         "documents": [],
         "steps": ["현재 포트폴리오와 계좌 식별자를 조회한다.",
                   "보고된 관측과 기존 상태의 차이를 확인한다. 언급하지 않은 행은 유지한다.",
+                  "단건 수량 변경은 확인된 종목의 position_observations를 사용한다. 여러 화면을 같은 계좌로 대조할 때는 reconcile_account_id를 지정하고, 반환된 차이와 reconciliation.unconfirmed를 함께 확인한다.",
                   "관측·체결·현금 종류를 구분하고 필요한 입력이 없으면 그 변경만 보류한다.",
                   "미리보기→서버가 요구하는 사용자 승인→정확한 적용→Portfolio 재조회로 검증한다."],
         "output_requirements": ["변경 대상과 원래/새 관측", "누락 입력과 보류 항목", "적용·재조회 상태"],

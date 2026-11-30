@@ -8,6 +8,7 @@ PERSONAL_DATA_ROOT=${TRADEMIND_PERSONAL_DATA_ROOT:-/var/lib/trademind/personal}
 STATE_ROOT=${TRADEMIND_STATE_ROOT:-/var/lib/trademind/state}
 PORTFOLIO_AUTHORITY=${INVESTKITCHEN_PORTFOLIO_AUTHORITY:-personal-data}
 CONNECTOR_WRITES=${INVESTKITCHEN_CONNECTOR_WRITES:-disabled}
+KNOWLEDGE_REGISTRATION=${INVESTKITCHEN_KNOWLEDGE_REGISTRATION:-disabled}
 POLICY_WRITES=${INVESTKITCHEN_POLICY_WRITES:-disabled}
 PLAN_WRITES=${INVESTKITCHEN_PLAN_WRITES:-disabled}
 OPINION_WRITES=${INVESTKITCHEN_OPINION_WRITES:-disabled}
@@ -21,6 +22,7 @@ TOSS_ACCOUNT_SECRET_FILE=${INVESTKITCHEN_TOSS_ACCOUNT_SECRET_FILE:-/run/secrets/
 NHPLUG_ACCOUNT_SECRET_FILE=${INVESTKITCHEN_NHPLUG_ACCOUNT_SECRET_FILE:-/run/secrets/nhplug_account_readonly}
 ACCOUNT_SYNC_MAX_AGE_SECONDS=${INVESTKITCHEN_ACCOUNT_SYNC_MAX_AGE_SECONDS:-300}
 HEALTH_LISTEN_ADDR=${HEALTH_LISTEN_ADDR:-0.0.0.0:8080}
+INSTANCE_MANIFEST=/tmp/investkitchen-instance-manifest.json
 
 if [ ! -s "$CONTROL_PLANE_API_KEY_FILE" ]; then
   echo "TradeMind runtime configuration error: control-plane key missing" >&2
@@ -31,6 +33,22 @@ if [ ! -s "$PERSONAL_DATA_ROOT/personal-data-manifest.json" ]; then
   echo "TradeMind runtime configuration error: personal data manifest missing" >&2
   exit 2
 fi
+
+python3 - "$INSTANCE_MANIFEST" <<'PY'
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+instance_id = os.environ.get("INVESTKITCHEN_INSTANCE_ID", "investkitchen-personal-production")
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", instance_id):
+    raise SystemExit("InvestKitchen runtime configuration error: invalid instance ID")
+template = Path("/app/protocol/v1/fixtures/full-reference.instance.json")
+manifest = json.loads(template.read_text(encoding="utf-8"))
+manifest["instance_id"] = instance_id
+Path(sys.argv[1]).write_text(json.dumps(manifest), encoding="utf-8")
+PY
 
 mkdir -p "$STATE_ROOT/native-write" "$STATE_ROOT/approvals" "$STATE_ROOT/portfolio-checkpoints" "$STATE_ROOT/advisory-state" "$STATE_ROOT/historical-decisions" "$STATE_ROOT/historical-transactions"
 
@@ -56,6 +74,19 @@ case "$CONNECTOR_WRITES" in
   disabled|enabled) ;;
   *)
     echo "InvestKitchen runtime configuration error: unsupported connector write mode" >&2
+    exit 2
+    ;;
+esac
+case "$KNOWLEDGE_REGISTRATION" in
+  disabled) ;;
+  append_only)
+    if [ "$CONNECTOR_WRITES" != "enabled" ]; then
+      echo "InvestKitchen runtime configuration error: Knowledge registration requires connector writes" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "InvestKitchen runtime configuration error: unsupported Knowledge registration mode" >&2
     exit 2
     ;;
 esac
@@ -116,14 +147,15 @@ if [ "$CORE_ROLLBACK_READ_ONLY" = "0" ] && { [ "$CONNECTOR_WRITES" = "enabled" ]
     || [ "$MONITOR_WRITES" = "enabled" ] || [ "$SESSION_MATERIALIZATION" = "enabled" ]; }; then
     WRITE_PRINCIPAL=/tmp/investkitchen-write-principal.json
     WRITE_GRANT=/tmp/investkitchen-write-grant.json
-    python3 - "$PERSONAL_DATA_ROOT/personal-data-manifest.json" "$WRITE_PRINCIPAL" "$WRITE_GRANT" <<'PY'
+    python3 - "$PERSONAL_DATA_ROOT/personal-data-manifest.json" "$INSTANCE_MANIFEST" "$WRITE_PRINCIPAL" "$WRITE_GRANT" <<'PY'
 import json
 import os
 import sys
 from pathlib import Path
 
-manifest_path, principal_path, grant_path = map(Path, sys.argv[1:])
+manifest_path, instance_manifest_path, principal_path, grant_path = map(Path, sys.argv[1:])
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+instance_id = json.loads(instance_manifest_path.read_text(encoding="utf-8"))["instance_id"]
 portfolio_ids = sorted(str(value) for value in manifest.get("portfolio_ids") or [] if str(value))
 if not portfolio_ids:
     raise SystemExit("InvestKitchen connector write configuration error: no Portfolio scope")
@@ -138,6 +170,7 @@ principal = {
 }
 permissions = []
 allowlist = []
+request_policy = {"max_ttl_seconds": 300, "max_future_skew_seconds": 30}
 if os.environ.get("INVESTKITCHEN_CONNECTOR_WRITES", "disabled") == "enabled":
     permissions.extend(["knowledge.commit", "portfolio.update", "operation.approve"])
     allowlist.extend([
@@ -146,6 +179,9 @@ if os.environ.get("INVESTKITCHEN_CONNECTOR_WRITES", "disabled") == "enabled":
         "preview_portfolio_update",
         "apply_portfolio_update",
     ])
+    if os.environ.get("INVESTKITCHEN_KNOWLEDGE_REGISTRATION") == "append_only":
+        allowlist.append("register_knowledge")
+        request_policy["knowledge_registration"] = "append_only"
 if os.environ.get("INVESTKITCHEN_ACCOUNT_SYNC", "disabled") == "enabled":
     permissions.extend(["account.read", "portfolio.update", "operation.approve"])
     allowlist.extend(["preview_account_sync", "apply_account_sync"])
@@ -169,14 +205,14 @@ allowlist = list(dict.fromkeys(allowlist))
 
 grant = {
     "grant_id": "grant:investkitchen-personal-write-v1",
-    "instance_id": "fixture-full-reference",
+    "instance_id": instance_id,
     "subject_user_id": principal["subject_user_id"],
     "client_id": principal["client_id"],
     "credential_binding_id": principal["credential_binding_id"],
     "permissions": permissions,
     "portfolio_scope": portfolio_ids,
     "tool_allowlist": allowlist,
-    "request_policy": {"max_ttl_seconds": 300, "max_future_skew_seconds": 30},
+    "request_policy": request_policy,
     "policy_version": "personal-write-v1",
     "issued_at": {"value": "2026-01-01T00:00:00Z", "precision": "source_exact"},
     "expires_at": {"value": "2099-01-01T00:00:00Z", "precision": "source_exact"},
@@ -228,7 +264,7 @@ case "$MARKET_PROVIDER" in
     ;;
 esac
 
-MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS $SESSION_ARGS --manifest /app/protocol/v1/fixtures/full-reference.instance.json"
+MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS $SESSION_ARGS --manifest $INSTANCE_MANIFEST"
 
 exec /usr/bin/tunnel-client-runtime run \
   --control-plane.tunnel-id "$TRADEMIND_TUNNEL_ID" \
