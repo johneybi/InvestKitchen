@@ -142,16 +142,22 @@ def _validate_evidence(row: Any) -> str:
     return str(evidence_id)
 
 
-def _validate_claim(row: Any, evidence_ids: set[str]) -> str:
+def _validate_claim(row: Any, evidence_ids: set[str], *, allow_corrections: bool) -> str:
     required = {
         "claim_id", "statement", "subject_refs", "claim_type", "conditions", "invalidation",
         "evidence_refs", "derivation_type", "registration_state", "provenance_verification",
         "semantic_fidelity", "truth_status", "applicability_status",
     }
     allowed = required | {"speaker", "stance", "horizon", "effective_at", "valid_until", "confidence"}
+    if allow_corrections:
+        allowed.add("supersedes_claim_id")
     if not isinstance(row, dict) or required - set(row) or set(row) - allowed:
         raise KnowledgeRejected("claim_fields_invalid")
     claim_id = _identifier(row.get("claim_id"), "claim_identity")
+    if "supersedes_claim_id" in row:
+        prior_id = _identifier(row["supersedes_claim_id"], "claim_supersedes_claim_id")
+        if prior_id == claim_id:
+            raise KnowledgeRejected("claim_cannot_supersede_itself")
     if not _nonempty(row.get("statement")) or not _nonempty(row.get("claim_type")):
         raise KnowledgeRejected("claim_identity_invalid")
     _strings(row.get("subject_refs"), "claim_subject_refs")
@@ -220,7 +226,7 @@ def _validate_current_state(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
-def validate_knowledge_request(request: Any) -> dict[str, Any]:
+def validate_knowledge_request(request: Any, *, allow_corrections: bool = False) -> dict[str, Any]:
     required = {
         "protocol_version", "request_type", "generation_id", "generated_at", "current_state", "evidence", "claims",
     }
@@ -237,9 +243,13 @@ def validate_knowledge_request(request: Any) -> dict[str, Any]:
     evidence_ids = [_validate_evidence(row) for row in evidence]
     if len(evidence_ids) != len(set(evidence_ids)):
         raise KnowledgeRejected("knowledge_duplicate_evidence_id")
-    claim_ids = [_validate_claim(row, set(evidence_ids)) for row in claims]
+    claim_ids = [_validate_claim(row, set(evidence_ids), allow_corrections=allow_corrections) for row in claims]
     if len(claim_ids) != len(set(claim_ids)):
         raise KnowledgeRejected("knowledge_duplicate_claim_id")
+    superseded_ids = {row["claim_id"] for row in claims if row["registration_state"] == "superseded"}
+    if any(row["registration_state"] == "canonical" and "supersedes_claim_id" in row
+           and row["supersedes_claim_id"] not in superseded_ids for row in claims):
+        raise KnowledgeRejected("knowledge_correction_missing_superseded_claim")
     _validate_current_state(request.get("current_state"))
     return request
 
@@ -323,7 +333,7 @@ class NativeKnowledgeStore:
                     raise KnowledgeStoreCorrupt(f"invalid knowledge journal line {line_number}")
                 request = row.get("request")
                 try:
-                    validate_knowledge_request(request)
+                    validate_knowledge_request(request, allow_corrections=True)
                 except KnowledgeRejected as exc:
                     raise KnowledgeStoreCorrupt(f"invalid knowledge request at line {line_number}") from exc
                 if row.get("payload_digest") != digest(request) or row.get("generation_id") != request.get("generation_id"):
