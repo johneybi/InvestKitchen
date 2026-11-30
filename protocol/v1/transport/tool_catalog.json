@@ -3,6 +3,44 @@
   "transport_surface": "gateway-tools",
   "tools": [
     {
+      "name": "get_market_edition",
+      "description": "Open a committed Korean preopen edition by market=KR, trade_date and kind=preopen. Keep the displayed edition_id and numbered candidate_ids for follow-ups. For later pages use that edition_id. When an edition for the requested date is absent, report that it was not published.",
+      "read_only": true,
+      "required_permissions": ["market_edition.read"],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "market": {"type": "string", "enum": ["KR"]},
+          "trade_date": {"type": "string", "format": "date"},
+          "kind": {"type": "string", "enum": ["preopen"]},
+          "edition_id": {"type": "string", "minLength": 1},
+          "offset": {"type": "integer", "minimum": 0},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 30}
+        },
+        "oneOf": [{"required": ["market", "trade_date", "kind"]}, {"required": ["edition_id"]}],
+        "additionalProperties": false
+      },
+      "output_contract": "market-edition-summary-page"
+    },
+    {
+      "name": "get_market_candidate_evidence",
+      "description": "Read the selected candidate's evidence from the Korean preopen edition already displayed. For '2번 왜?' pass the displayed second candidate_id and its edition_id even when a newer revision exists. Return the source excerpts and known gaps.",
+      "read_only": true,
+      "required_permissions": ["market_edition.read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["edition_id", "candidate_id"],
+        "properties": {
+          "edition_id": {"type": "string", "minLength": 1},
+          "candidate_id": {"type": "string", "minLength": 1},
+          "offset": {"type": "integer", "minimum": 0},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 8}
+        },
+        "additionalProperties": false
+      },
+      "output_contract": "market-edition-evidence-page"
+    },
+    {
       "name": "get_capabilities",
       "description": "Return installed, ready, and client-usable InvestKitchen capabilities for this instance. 계좌·포트폴리오·Knowledge 조회 전에 실제 사용 가능한 기능을 확인합니다.",
       "read_only": true,

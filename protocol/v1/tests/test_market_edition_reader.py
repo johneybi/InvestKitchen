@@ -6,7 +6,9 @@ import sqlite3
 
 import pytest
 
-from protocol.v1.runtime.market_edition_reader import MarketEditionReader, PAGE_BYTES
+from protocol.v1.runtime.market_edition_reader import EDITION_TOOLS, MarketEditionAccess, MarketEditionReader, PAGE_BYTES
+from protocol.v1.tests.test_mcp_stdio import _request, _server
+from protocol.v1.transport.mcp_stdio import TradeMindMCPServer
 
 
 CONTRACT = Path(__file__).resolve().parents[3] / "docs/preopen-market-edition-contract.ko.md"
@@ -124,6 +126,65 @@ def test_read_only_database_unavailable(tmp_path):
     assert not path.exists()
     path.write_bytes(b"damaged synthetic database")
     assert reader.get_market_edition(**STREAM) == {"status": "unavailable"}
+
+
+def test_mcp_preopen_read_pins_the_displayed_candidate_and_revokes_access(database, examples, tmp_path):
+    db, _ = database
+    request, receipt, _, _ = examples
+    first = request["report"]["candidates"][0]
+    second = {**first, "candidate_id": "KRX:000002", "name": "합성종목 B"}
+    request["report"]["candidates"].append(second)
+    stage(db, request, receipt)
+    db.commit()
+
+    gateway = _server(with_market=False).gateway
+    grant_path = tmp_path / "read-grant.json"
+    db_path = tmp_path / "market editions.sqlite"
+    instance_id = gateway.get_capabilities()["instance_id"]
+    grant = {"instance_id": "other-instance", "scope_id": "research", "permissions": ["market_edition.read"]}
+    grant_path.write_text(json.dumps(grant), encoding="utf-8")
+    server = TradeMindMCPServer(gateway, market_editions=MarketEditionAccess(grant_path, db_path, instance_id))
+
+    def names():
+        return {tool["name"] for tool in server.handle_request(_request("tools/list"))["result"]["tools"]}
+
+    def call(name, arguments):
+        return server.handle_request(_request("tools/call", {"name": name, "arguments": arguments}))
+
+    assert EDITION_TOOLS.isdisjoint(names())
+    grant["instance_id"] = instance_id
+    grant_path.write_text(json.dumps(grant), encoding="utf-8")
+    assert EDITION_TOOLS <= names()
+    opened = call("get_market_edition", STREAM)["result"]["structuredContent"]
+    selector = {"edition_id": opened["edition_id"], "candidate_id": opened["candidates"][1]["candidate_id"]}
+
+    corrected = deepcopy(request)
+    corrected["edition_id"] = "10000000-0000-4000-8000-000000000002"
+    corrected["report"]["candidates"].reverse()
+    corrected["snapshot"]["sources"][0]["excerpt"] = "정정판 발췌"
+    stage(db, corrected, receipt, revision=2)
+    intraday = {**corrected, "kind": "intraday", "edition_id": "10000000-0000-4000-8000-000000000003"}
+    stage(db, intraday, receipt)
+    other = {**request, "edition_id": "10000000-0000-4000-8000-000000000004"}
+    stage(db, other, receipt, scope="other")
+    db.commit()
+
+    latest = call("get_market_edition", STREAM)["result"]["structuredContent"]
+    assert latest["edition_id"] == corrected["edition_id"]
+    assert latest["candidates"][1]["candidate_id"] == first["candidate_id"]
+    pinned = call("get_market_candidate_evidence", selector)["result"]["structuredContent"]
+    assert pinned["candidate_id"] == second["candidate_id"]
+    assert pinned["evidence"][0]["sources"] == request["snapshot"]["sources"]
+    for hidden in (intraday, other):
+        detail = call("get_market_candidate_evidence", {**selector, "edition_id": hidden["edition_id"]})
+        assert detail["result"]["structuredContent"] == {"status": "not_found"}
+    absent = call("get_market_edition", {**STREAM, "trade_date": "2026-11-21"})
+    assert absent["result"]["structuredContent"]["status"] == "not_published"
+
+    grant_path.unlink()
+    assert EDITION_TOOLS.isdisjoint(names())
+    assert call("get_market_candidate_evidence", selector)["error"]["code"] == -32602
+    assert "get_capabilities" in names()
 
 
 def test_pagination_measures_utf8_and_returns_whole_candidates(database, examples):
