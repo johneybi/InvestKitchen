@@ -99,6 +99,12 @@ Windows가 쓰는 내부 연결만 허용하는지 확인한다.
 단독 복사하지 않는다. 운영 DB에 기존 판이 있으면 그대로 사용한다. 테스트 프로젝트와
 다른 이름으로 배포한다.
 
+GitHub 릴리스에서는 `Synology release`의 `market-edition` 대상을 명시적으로 선택한다.
+`source_sha`에는 보호된 main의 검토된 커밋을, `rollback_from`에는 검증한 현재 수신기 SHA를
+입력한다. `none`은 수신기를 처음 설치할 때만 사용한다. 수신기 산출물은 격리 Compose에서
+서명 승인과 재시작 후 접수증을 대조한 뒤 게시된다. 기존 수신기는 전용 제어 설정으로 `adopt`한
+다음 해당 릴리스의 run ID를 지정해 `poll --run-id`로 적용한다. Core의 제어 설정과 분리한다.
+
 ```sh
 docker compose --project-name investkitchen-market-edition --env-file "$prod_env" \
   -f deploy/synology/market-edition.compose.yml config --quiet
