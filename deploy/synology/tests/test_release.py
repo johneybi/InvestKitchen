@@ -428,13 +428,24 @@ def test_download_trust_checks_and_lock_precede_docker(host, monkeypatch, capsys
     assert calls(host.root) == []
 
 
-def test_core_uses_existing_preflight_and_cutover_shells(host, monkeypatch, capsys):
+@pytest.mark.parametrize("quote", [None, "", "'", '"'])
+def test_core_uses_existing_preflight_and_cutover_shells(host, monkeypatch, capsys, quote):
     root = host.root
     config = config_at(root, "core")
-    (root / "service.env").write_text(
+    environment = (
         "INVESTKITCHEN_PORTFOLIO_AUTHORITY=checkpoint\n"
         "INVESTKITCHEN_MARKET_PROVIDER=toss-native-subprocess\n"
     )
+    if quote is not None:
+        exchange = root / "session exchange"
+        exchange.mkdir()
+        (root / "runtime-data/backups").mkdir(parents=True)
+        environment += (
+            f"INVESTKITCHEN_SESSION_MATERIALIZATION={quote}enabled{quote}\n"
+            f"INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT={quote}{exchange}{quote}\n"
+            f"TRADEMIND_PERSONAL_DATA_ROOT={quote}{root / 'runtime-data/personal'}{quote}\n"
+        )
+    (root / "service.env").write_text(environment)
     for name in ("runtime-data/personal/personal-data-manifest.json",
                  "runtime-data/state/portfolio-checkpoints/checkpoints.jsonl",
                  "secrets/trademind-runtime-api-key", "secrets/toss-market-readonly.json"):

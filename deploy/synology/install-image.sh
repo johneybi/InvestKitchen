@@ -59,9 +59,18 @@ if [ -z "$IMAGE_REF" ]; then
   exit 2
 fi
 
+read_literal_setting() {
+  value=$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1)
+  case "$value" in
+    \'*\') value=${value#\'}; value=${value%\'} ;;
+    \"*\") value=${value#\"}; value=${value%\"} ;;
+  esac
+  printf '%s\n' "$value"
+}
+
 # The exchange survives image changes and must use its own existing directory.
-SESSION_MODE=$(sed -n 's/^INVESTKITCHEN_SESSION_MATERIALIZATION=//p' "$ENV_FILE" | tail -n 1)
-EXCHANGE=$(sed -n 's/^INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT=//p' "$ENV_FILE" | tail -n 1)
+SESSION_MODE=$(read_literal_setting INVESTKITCHEN_SESSION_MATERIALIZATION)
+EXCHANGE=$(read_literal_setting INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT)
 if [ "$SESSION_MODE" = "enabled" ] || [ -n "$EXCHANGE" ]; then
   case "$EXCHANGE" in
     /*) ;;
@@ -76,7 +85,7 @@ if [ "$SESSION_MODE" = "enabled" ] || [ -n "$EXCHANGE" ]; then
     exit 2
   }
   for kind in PERSONAL_DATA STATE BACKUP; do
-    STORE=$(sed -n "s/^TRADEMIND_${kind}_ROOT=//p" "$ENV_FILE" | tail -n 1)
+    STORE=$(read_literal_setting "TRADEMIND_${kind}_ROOT")
     if [ -z "$STORE" ]; then
       case "$kind" in
         PERSONAL_DATA) STORE="$ROOT/runtime-data/personal" ;;
