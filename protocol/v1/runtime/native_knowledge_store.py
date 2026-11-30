@@ -59,7 +59,7 @@ def _identifier(value: Any, label: str) -> str:
     return str(value)
 
 
-def _timepoint(value: Any, label: str) -> datetime:
+def parse_knowledge_timepoint(value: Any, label: str) -> datetime:
     if not isinstance(value, dict) or set(value) - {"value", "precision", "inference_basis"}:
         raise KnowledgeRejected(f"{label}_invalid")
     raw = value.get("value")
@@ -121,11 +121,11 @@ def _validate_evidence(row: Any) -> str:
         raise KnowledgeRejected("evidence_verification_invalid")
     if row.get("freshness") not in _FRESHNESS:
         raise KnowledgeRejected("evidence_freshness_invalid")
-    recorded = _timepoint(row.get("recorded_at"), "evidence_recorded_at")
+    recorded = parse_knowledge_timepoint(row.get("recorded_at"), "evidence_recorded_at")
     for key in ("published_at", "effective_at", "observed_at", "retrieved_at"):
         if key in row:
-            _timepoint(row[key], f"evidence_{key}")
-    retrieved = _timepoint(row["retrieved_at"], "evidence_retrieved_at") if "retrieved_at" in row else None
+            parse_knowledge_timepoint(row[key], f"evidence_{key}")
+    retrieved = parse_knowledge_timepoint(row["retrieved_at"], "evidence_retrieved_at") if "retrieved_at" in row else None
     if retrieved is not None and recorded < retrieved:
         raise KnowledgeRejected("evidence_recorded_before_retrieved")
     content_hash = row.get("content_hash")
@@ -185,8 +185,8 @@ def _validate_claim(row: Any, evidence_ids: set[str], *, allow_corrections: bool
     for key in ("speaker", "stance", "horizon"):
         if key in row and row[key] is not None and not isinstance(row[key], str):
             raise KnowledgeRejected("claim_optional_field_invalid")
-    effective = _timepoint(row["effective_at"], "claim_effective_at") if "effective_at" in row else None
-    valid_until = _timepoint(row["valid_until"], "claim_valid_until") if "valid_until" in row else None
+    effective = parse_knowledge_timepoint(row["effective_at"], "claim_effective_at") if "effective_at" in row else None
+    valid_until = parse_knowledge_timepoint(row["valid_until"], "claim_valid_until") if "valid_until" in row else None
     if effective is not None and valid_until is not None and valid_until < effective:
         raise KnowledgeRejected("claim_valid_until_before_effective_at")
     return str(claim_id)
@@ -201,11 +201,11 @@ def _validate_current_state(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) - allowed:
         raise KnowledgeRejected("current_state_fields_invalid")
     if "as_of" in value:
-        _timepoint(value["as_of"], "current_state_as_of")
+        parse_knowledge_timepoint(value["as_of"], "current_state_as_of")
     if "valid_until" in value:
-        _timepoint(value["valid_until"], "current_state_valid_until")
+        parse_knowledge_timepoint(value["valid_until"], "current_state_valid_until")
     if "as_of" in value and "valid_until" in value:
-        if _timepoint(value["valid_until"], "current_state_valid_until") < _timepoint(value["as_of"], "current_state_as_of"):
+        if parse_knowledge_timepoint(value["valid_until"], "current_state_valid_until") < parse_knowledge_timepoint(value["as_of"], "current_state_as_of"):
             raise KnowledgeRejected("current_state_valid_until_before_as_of")
     if "freshness_status" in value and value.get("freshness_status") not in _FRESHNESS:
         raise KnowledgeRejected("current_state_freshness_invalid")
@@ -235,7 +235,7 @@ def validate_knowledge_request(request: Any, *, allow_corrections: bool = False)
     if request.get("protocol_version") != PROTOCOL_VERSION or request.get("request_type") != "knowledge.commit":
         raise KnowledgeRejected("knowledge_request_version_invalid")
     _identifier(request.get("generation_id"), "knowledge_generation_id")
-    _timepoint(request.get("generated_at"), "knowledge_generated_at")
+    parse_knowledge_timepoint(request.get("generated_at"), "knowledge_generated_at")
     evidence = request.get("evidence")
     claims = request.get("claims")
     if not isinstance(evidence, list) or not isinstance(claims, list):
@@ -260,8 +260,9 @@ def build_knowledge_preview(
     base_generation_id: str | None,
     now: datetime | None = None,
     ttl_seconds: int = 600,
+    allow_corrections: bool = False,
 ) -> dict[str, Any]:
-    validate_knowledge_request(request)
+    validate_knowledge_request(request, allow_corrections=allow_corrections)
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
@@ -438,6 +439,7 @@ class NativeKnowledgeStore:
         preview: dict[str, Any],
         validation: ApplyValidation,
         committed_at: datetime,
+        allow_corrections: bool = False,
     ) -> dict[str, Any]:
         if self.read_only:
             raise PermissionError("Read-only journal cannot be changed")
@@ -445,7 +447,7 @@ class NativeKnowledgeStore:
         if not isinstance(mutation, dict) or preview.get("resource_type") != "knowledge":
             raise KnowledgeRejected("knowledge_preview_invalid")
         request = mutation.get("canonical_payload")
-        validate_knowledge_request(request)
+        validate_knowledge_request(request, allow_corrections=allow_corrections)
         payload_digest = digest(request)
         if mutation.get("payload_digest") != payload_digest:
             raise KnowledgeRejected("knowledge_payload_digest_invalid")
@@ -506,6 +508,7 @@ def apply_knowledge_commit(
     approval_verifier,
     store: NativeKnowledgeStore,
     now: datetime | None = None,
+    allow_corrections: bool = False,
 ) -> dict[str, Any]:
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None:
@@ -523,4 +526,6 @@ def apply_knowledge_commit(
     )
     if not validation.allowed:
         raise ApplyRejected(validation.reason_code)
-    return store.commit(preview=preview, validation=validation, committed_at=current)
+    return store.commit(
+        preview=preview, validation=validation, committed_at=current, allow_corrections=allow_corrections,
+    )

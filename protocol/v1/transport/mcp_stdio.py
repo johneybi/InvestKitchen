@@ -171,11 +171,20 @@ def _validate_modern_meta(params: dict[str, Any]) -> dict[str, Any]:
 
 def _public_tool(tool: dict[str, Any]) -> dict[str, Any]:
     from protocol.v1.runtime.knowledge_note import NOTE_SCHEMA
+    schema = tool["input_schema"]
+    if tool["name"] == "register_knowledge":
+        schema = {
+            "type": "object",
+            "properties": {**NOTE_SCHEMA["properties"], "source_material": schema["properties"]["source_material"]},
+            "additionalProperties": False,
+            "oneOf": schema["oneOf"][1:],
+            "$defs": {name: schema["$defs"][name] for name in ("sourceMaterial", "timePoint")},
+        }
     return {
         "name": tool["name"],
         "title": tool.get("title") or tool["name"].replace("_", " ").title(),
         "description": tool["description"],
-        "inputSchema": NOTE_SCHEMA if tool["name"] == "register_knowledge" else tool["input_schema"],
+        "inputSchema": schema,
         "annotations": {
             "readOnlyHint": bool(tool.get("read_only", False)),
             "destructiveHint": bool(tool.get("destructive", False)),

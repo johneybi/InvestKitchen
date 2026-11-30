@@ -30,6 +30,7 @@ from protocol.v1.runtime.advisory_policy_update import (
 )
 from protocol.v1.runtime.historical_decision_store import HistoricalDecisionStore
 from protocol.v1.runtime.historical_transaction_store import HistoricalTransactionStore
+from protocol.v1.runtime.knowledge_source_intake import prepare_pasted_knowledge_preview
 from protocol.v1.runtime.native_knowledge_store import (
     NativeKnowledgeStore,
     apply_knowledge_commit,
@@ -207,6 +208,9 @@ class _ConnectorWriteCoordinator:
         update = payload.get("update")
         if not isinstance(update, dict):
             raise ConnectorWriteRejected("knowledge_update_invalid")
+        if "source_material" in update:
+            preview, review = prepare_pasted_knowledge_preview(update, self.native_knowledge, allow_corrections=True)
+            return review if preview is None else self._stage_knowledge_preview(preview, source_review=review)
         generation_id = str(update.get("generation_id") or "")
         if generation_id and any(
             str(row.get("generation_id") or "") == generation_id
@@ -217,6 +221,12 @@ class _ConnectorWriteCoordinator:
             update,
             base_generation_id=self.native_knowledge.latest_generation_id(),
         )
+        return self._stage_knowledge_preview(preview)
+
+    def _stage_knowledge_preview(
+        self, preview: dict[str, Any], *, source_review: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        review = source_review or {}
         mutation = preview["preview"]
         preview_id = str(mutation["preview_id"])
         confirmation = f"APPROVE KNOWLEDGE UPDATE {str(mutation['payload_digest'])[:12]}"
@@ -224,6 +234,7 @@ class _ConnectorWriteCoordinator:
             "kind": "knowledge",
             "preview": preview,
             "confirmation": confirmation,
+            "allows_corrections": bool(review.get("superseded_claim_count")),
         })
         request = mutation["canonical_payload"]
         return {
@@ -246,6 +257,7 @@ class _ConnectorWriteCoordinator:
                                        "expected_payload_digest": mutation["payload_digest"],
                                        "include_content": False},
                          "retry_apply_safe": False},
+            **review,
         }
 
     def register_knowledge(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -254,7 +266,16 @@ class _ConnectorWriteCoordinator:
         if self.grant.get("request_policy", {}).get("knowledge_registration") != "append_only":
             raise ConnectorWriteRejected("knowledge_registration_not_granted")
         from protocol.v1.runtime.native_knowledge_store import validate_knowledge_request
-        if "update" in payload:
+        source_preview = None
+        source_review = {}
+        if "source_material" in payload:
+            if set(payload) != {"source_material"}:
+                raise ConnectorWriteRejected("knowledge_input_profiles_mixed")
+            source_preview, source_review = prepare_pasted_knowledge_preview(payload, self.native_knowledge)
+            if source_preview is None:
+                return source_review
+            update = source_preview["preview"]["canonical_payload"]
+        elif "update" in payload:
             if set(payload) - {"update", "target_session_date"}:
                 raise ConnectorWriteRejected("knowledge_input_profiles_mixed")
             update = validate_knowledge_request(deepcopy(payload["update"]))
@@ -307,7 +328,8 @@ class _ConnectorWriteCoordinator:
         if any(row["registration_state"] in {"rejected", "superseded"} for row in update["claims"]):
             return {"status": "blocked", "reason": "knowledge_lifecycle_change_requires_review",
                     "next_tool": "preview_knowledge_update"}
-        prepared = self.preview_knowledge({**payload, "update": update})
+        prepared = (self._stage_knowledge_preview(source_preview) if source_preview is not None
+                    else self.preview_knowledge({**payload, "update": update}))
         preview_id = prepared["preview_id"]
         pending = self.pending[preview_id]
         if pending["preview"]["preview"].get("base_version") != base:
@@ -316,6 +338,8 @@ class _ConnectorWriteCoordinator:
         pending["registration"] = True
         try:
             result = self.apply_knowledge({"preview_id": preview_id, "confirmation": prepared["confirmation"]})
+            if source_preview is not None:
+                result["source_id"] = source_review["source_id"]
             return {**result, "registration_mode": "server_granted_append_only"}
         except Exception:
             # A write or receipt may have completed; never encourage blind replay.
@@ -348,6 +372,7 @@ class _ConnectorWriteCoordinator:
             grant=self.grant,
             approval_verifier=self.approval_store.verify,
             store=self.native_knowledge,
+            allow_corrections=pending.get("allows_corrections") is True,
         )
         if result.get("replayed") is True:
             raise ConnectorWriteRejected("write_replay_detected")

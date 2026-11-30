@@ -222,7 +222,10 @@ def test_mcp_connector_lists_preview_read_only_and_apply_mutating_tools(tmp_path
 
     knowledge_schema = by_name["preview_knowledge_update"]["inputSchema"]
     knowledge_update = knowledge_schema["properties"]["update"]
-    assert knowledge_update["required"] == [
+    pasted_schema, structured_schema = knowledge_update["oneOf"]
+    assert pasted_schema == {"required": ["source_material"], "maxProperties": 1}
+    assert structured_schema["not"] == {"required": ["source_material"]}
+    assert structured_schema["required"] == [
         "protocol_version",
         "request_type",
         "generation_id",

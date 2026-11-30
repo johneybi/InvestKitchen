@@ -31,6 +31,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from protocol.v1.adapters.common import canonical_json, digest, timepoint  # noqa: E402
+from protocol.v1.runtime.knowledge_source_intake import prepare_pasted_knowledge_preview  # noqa: E402
 from protocol.v1.runtime.native_knowledge_store import (  # noqa: E402
     NativeKnowledgeStore,
     apply_knowledge_commit,
@@ -183,10 +184,13 @@ def preview_knowledge(
     pending_store: PendingStore,
 ) -> dict[str, Any]:
     store = NativeKnowledgeStore(native_root)
-    preview = build_knowledge_preview(
-        request,
-        base_generation_id=store.latest_generation_id(),
-    )
+    source_review = {}
+    if "source_material" in request:
+        preview, source_review = prepare_pasted_knowledge_preview(request, store, allow_corrections=True)
+        if preview is None:
+            return source_review
+    else:
+        preview = build_knowledge_preview(request, base_generation_id=store.latest_generation_id())
     mutation = preview["preview"]
     phrase = f"APPROVE KNOWLEDGE UPDATE {str(mutation['payload_digest'])[:12]}"
     pending = {
@@ -195,6 +199,7 @@ def preview_knowledge(
         "created_at": timepoint(),
         "confirmation": phrase,
         "preview": preview,
+        "allows_corrections": bool(source_review.get("superseded_claim_count")),
     }
     handle = pending_store.create(pending)
     payload = mutation["canonical_payload"]
@@ -218,6 +223,7 @@ def preview_knowledge(
         ],
         "current_state_summary": (payload.get("current_state") or {}).get("summary"),
         "confirmation": phrase,
+        **source_review,
     }
 
 
@@ -261,6 +267,7 @@ def apply_knowledge(
             grant=grant,
             approval_verifier=approvals.verify,
             store=store,
+            allow_corrections=pending.get("allows_corrections") is True,
         )
         if result.get("replayed") is True:
             raise BridgeRejected("write_replay_detected")
