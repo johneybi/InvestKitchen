@@ -15,12 +15,14 @@ ROOT = Path(__file__).resolve().parents[3]
 PROTOCOL = ROOT / "protocol" / "v1"
 SCHEMAS = PROTOCOL / "schemas"
 
+from protocol.v1.adapters.common import canonical_json, digest  # noqa: E402
 from protocol.v1.adapters.native_personal import get_current_knowledge, search_knowledge  # noqa: E402
 from protocol.v1.runtime.native_knowledge_store import (  # noqa: E402
     KnowledgeRejected,
     NativeKnowledgeStore,
     apply_knowledge_commit,
     build_knowledge_preview,
+    validate_knowledge_request,
 )
 from protocol.v1.runtime.personal_data_store import PersonalDataStore  # noqa: E402
 from protocol.v1.runtime.reference_composition import build_reference_gateway  # noqa: E402
@@ -194,6 +196,55 @@ def test_approved_native_knowledge_commit_is_append_only_and_schema_valid(tmp_pa
         "migration_gaps": [],
     }
     _validate(projection, "evidence-claim.schema.json")
+
+
+def test_rollback_reader_preserves_a_later_correction_without_opening_its_write_path(tmp_path: Path) -> None:
+    store = NativeKnowledgeStore(tmp_path / "native")
+    original = _request()
+    original["claims"][0]["claim_id"] = "claim:pasted:original"
+    original["evidence"][0].update(
+        evidence_kind="pasted_source_excerpt",
+        source_locator="lines 1-1, chars [0, 18)",
+        content_ref_or_value="Initial conditions",
+    )
+    initial = _commit(store, tmp_path / "approvals", original)
+    prior, = original["claims"]
+    correction = copy.deepcopy(original)
+    correction.update(generation_id="knowledge-generation:correction", current_state={})
+    correction["claims"] = [
+        {**prior, "registration_state": "superseded"},
+        {**prior, "claim_id": "claim:pasted:correction", "statement": "Revised conditions",
+         "supersedes_claim_id": prior["claim_id"]},
+    ]
+    with pytest.raises(KnowledgeRejected, match="claim_fields_invalid"):
+        build_knowledge_preview(correction, base_generation_id=original["generation_id"])
+    invalid = {**correction, "claims": correction["claims"][1:]}
+    with pytest.raises(KnowledgeRejected, match="knowledge_correction_missing_superseded_claim"):
+        validate_knowledge_request(invalid, allow_corrections=True)
+
+    # The newer writer and independent trusted approvals are exercised in the
+    # cross-version test. This fixture represents its already persisted row.
+    first, = store.read_journal()
+    row = {**first, "generation_id": correction["generation_id"], "payload_digest": digest(correction),
+           "request": correction}
+    with store.journal_path.open("a", encoding="utf-8") as journal:
+        journal.write(canonical_json(row) + "\n")
+    persisted = store.journal_path.read_bytes()
+    reader = NativeKnowledgeStore(store.root, read_only=True)
+    observed = reader.get_generation(correction["generation_id"], expected_payload_digest=digest(correction))
+    assert observed["expected_payload_matches"] and observed["content"] == correction
+    assert reader.get_generation(original["generation_id"], expected_payload_digest=initial["payload_digest"])[
+        "expected_payload_matches"
+    ]
+    current = get_current_knowledge(None, native_knowledge=reader)
+    assert current["data"]["generation"]["generation_id"] == correction["generation_id"]
+    revised, = search_knowledge(None, "Revised", native_knowledge=reader)["data"]["results"]
+    assert revised["supersedes_claim_id"] == prior["claim_id"]
+    assert revised["prior_revision"]["registration_state"] == "superseded"
+    assert revised["prior_revision"]["evidence"][0]["excerpt"] == "Initial conditions"
+    historical, = search_knowledge(None, prior["claim_id"], native_knowledge=reader)["data"]["results"]
+    assert historical["registration_state"] == "superseded"
+    assert store.journal_path.read_bytes() == persisted
 
 
 def test_truth_status_provenance_and_temporal_errors_fail_before_persistence(tmp_path: Path) -> None:

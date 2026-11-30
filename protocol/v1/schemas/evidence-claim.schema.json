@@ -68,6 +68,7 @@
         "evidence_refs": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/id"}, "minItems": 1, "uniqueItems": true},
         "derivation_type": {"enum": ["direct_statement", "paraphrase", "inference", "derived", "unknown"]},
         "registration_state": {"enum": ["candidate", "canonical", "rejected", "superseded"]},
+        "supersedes_claim_id": {"$ref": "common.schema.json#/$defs/id"},
         "provenance_verification": {"enum": ["verified", "partial", "unverified", "conflicted"]},
         "semantic_fidelity": {"enum": ["direct", "faithful_paraphrase", "inference", "unknown"]},
         "truth_status": {"enum": ["observed_fact", "attributed_opinion", "estimate", "hypothesis", "contradicted", "unknown"]},

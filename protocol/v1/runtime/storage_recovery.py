@@ -187,7 +187,7 @@ def _validate_knowledge_rows(rows: list[dict[str, Any]], approval_refs: set[str]
             raise BackupIntegrityError("knowledge_journal_malformed_record")
         generation_ids.add(generation_id)
         try:
-            validate_knowledge_request(request)
+            validate_knowledge_request(request, allow_corrections=True)
         except KnowledgeRejected as exc:
             raise BackupIntegrityError("knowledge_request_invalid") from exc
         if request.get("generation_id") != generation_id or row.get("payload_digest") != digest(request):

@@ -4,6 +4,7 @@ import copy
 from typing import Any
 
 from protocol.v1.adapters.common import ADAPTER_VERSION, result_envelope, timepoint
+from protocol.v1.runtime.knowledge_source_evidence import SOURCE_EXCERPT, source_excerpt
 from protocol.v1.runtime.native_knowledge_store import NativeKnowledgeStore
 from protocol.v1.runtime.personal_data_store import PersonalDataStore
 
@@ -41,6 +42,12 @@ def get_current_knowledge(
     if max_outlook < 1 or max_outlook > 100:
         raise ValueError("max_outlook must be between 1 and 100")
     overlay = native_knowledge.overlay() if native_knowledge is not None else None
+    return _current_knowledge_from_overlay(store, overlay, max_outlook)
+
+
+def _current_knowledge_from_overlay(
+    store: PersonalDataStore | None, overlay: dict[str, Any] | None, max_outlook: int,
+) -> dict[str, Any]:
     if store is None and overlay is None:
         raise ValueError("knowledge store is unavailable")
     stored = copy.deepcopy(store.knowledge_current()) if store is not None else result_envelope(
@@ -82,7 +89,7 @@ def get_current_knowledge(
         })
     status = str(stored.get("status") or "ok")
     freshness = str(stored.get("freshness") or "local")
-    if overlay is not None:
+    if overlay is not None and overlay["current_state"]:
         native_freshness = str(overlay["current_state"].get("freshness_status") or "unknown")
         freshness = native_freshness if native_freshness in {"current", "recent", "stale"} else "local"
         if native_freshness == "stale":
@@ -137,49 +144,51 @@ def search_knowledge(
         for row in baseline.get("claims") or []
         if isinstance(row, dict) and row.get("claim_id")
     }
+    source_evidence: dict[str, dict[str, Any]] = {}
     if overlay is not None:
         for row in overlay["claims"]:
             by_claim[str(row["claim_id"])] = dict(row)
+        source_evidence = {
+            row["evidence_id"]: source_excerpt(row) for row in overlay["evidence"]
+            if row["evidence_kind"] == SOURCE_EXCERPT
+        }
+    claim_selector = query.strip()
+    exact = by_claim.get(claim_selector)
+    exact_match = exact is not None and (
+        exact.get("registration_state") == "canonical" or (
+            claim_selector.startswith("claim:pasted:") and exact.get("registration_state") == "superseded"
+        )
+    )
     ranked: list[tuple[int, str, dict[str, Any]]] = []
-    for row in by_claim.values():
-        if row.get("registration_state") != "canonical":
-            continue
-        searchable = " ".join([
-            str(row.get("statement") or ""),
-            " ".join(str(value) for value in row.get("subject_refs") or []),
-            str(row.get("speaker") or ""),
-            str(row.get("claim_type") or ""),
-            str(row.get("stance") or ""),
-        ]).casefold()
-        score = sum(searchable.count(term) for term in terms) if terms else 1
-        if score > 0:
-            effective = row.get("effective_at") if isinstance(row.get("effective_at"), dict) else {}
-            ranked.append((score, str(effective.get("value") or ""), row))
+    if exact_match:
+        ranked.append((1, "", exact))
+    else:
+        for row in by_claim.values():
+            if row.get("registration_state") != "canonical":
+                continue
+            sources = [source_evidence[ref]["source"] for ref in row.get("evidence_refs", []) if ref in source_evidence]
+            searchable = " ".join([
+                str(row.get("statement") or ""),
+                " ".join(str(value) for value in row.get("subject_refs") or []),
+                str(row.get("speaker") or ""),
+                str(row.get("claim_type") or ""),
+                str(row.get("stance") or ""),
+                *(str(source.get(field) or "") for source in sources
+                  for field in ("provider_or_publisher", "url_or_external_id", "document_id")),
+            ]).casefold()
+            score = sum(searchable.count(term) for term in terms) if terms else 1
+            if score > 0:
+                effective = row.get("effective_at") if isinstance(row.get("effective_at"), dict) else {}
+                ranked.append((score, str(effective.get("value") or ""), row))
     ranked.sort(key=lambda item: (item[0], item[1], str(item[2].get("claim_id") or "")), reverse=True)
     results = []
     for score, _, row in ranked[:limit]:
-        results.append({
-            "claim_id": row.get("claim_id"),
-            "statement": row.get("statement"),
-            "subject_refs": row.get("subject_refs", []),
-            "speaker": row.get("speaker"),
-            "claim_type": row.get("claim_type"),
-            "stance": row.get("stance"),
-            "horizon": row.get("horizon"),
-            "conditions": row.get("conditions", []),
-            "invalidation": row.get("invalidation", []),
-            "effective_at": row.get("effective_at"),
-            "valid_until": row.get("valid_until"),
-            "confidence": row.get("confidence"),
-            "evidence_refs": row.get("evidence_refs", []),
-            "registration_state": row.get("registration_state"),
-            "provenance_verification": row.get("provenance_verification"),
-            "semantic_fidelity": row.get("semantic_fidelity"),
-            "truth_status": row.get("truth_status"),
-            "applicability_status": row.get("applicability_status"),
-            "match_score": score,
-        })
-    current = get_current_knowledge(store, max_outlook=1, native_knowledge=native_knowledge)
+        result = _knowledge_search_hit(row, source_evidence)
+        prior = by_claim.get(row.get("supersedes_claim_id"))
+        if prior is not None and prior.get("registration_state") == "superseded":
+            result["prior_revision"] = _knowledge_search_hit(prior, source_evidence)
+        results.append({**result, "match_score": score})
+    current = _current_knowledge_from_overlay(store, overlay, 1)
     generation = ((current.get("data") or {}).get("generation") or {}) if isinstance(current.get("data"), dict) else {}
     return result_envelope(
         capability="knowledge.search",
@@ -197,3 +206,32 @@ def search_knowledge(
         provenance=list(current.get("provenance") or []),
         permissions_used=["knowledge.read"],
     )
+
+
+def _knowledge_search_hit(row: dict[str, Any], source_evidence: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    result = {
+        "claim_id": row.get("claim_id"),
+        "statement": row.get("statement"),
+        "subject_refs": row.get("subject_refs", []),
+        "speaker": row.get("speaker"),
+        "claim_type": row.get("claim_type"),
+        "stance": row.get("stance"),
+        "horizon": row.get("horizon"),
+        "conditions": row.get("conditions", []),
+        "invalidation": row.get("invalidation", []),
+        "effective_at": row.get("effective_at"),
+        "valid_until": row.get("valid_until"),
+        "confidence": row.get("confidence"),
+        "evidence_refs": row.get("evidence_refs", []),
+        "registration_state": row.get("registration_state"),
+        "provenance_verification": row.get("provenance_verification"),
+        "semantic_fidelity": row.get("semantic_fidelity"),
+        "truth_status": row.get("truth_status"),
+        "applicability_status": row.get("applicability_status"),
+    }
+    evidence = [source_evidence[ref] for ref in result["evidence_refs"] if ref in source_evidence]
+    if evidence:
+        result["evidence"] = evidence
+    if row.get("supersedes_claim_id") is not None:
+        result["supersedes_claim_id"] = row["supersedes_claim_id"]
+    return result
