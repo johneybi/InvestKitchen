@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "edition_id": "11000000-0000-4000-8000-000000000011",
+  "market": "KR",
+  "trade_date": "2026-11-20",
+  "kind": "intraday",
+  "baseline_edition_id": "11000000-0000-4000-8000-000000000001",
+  "parent_edition_id": null,
+  "source_cutoff_at": "2026-11-20T09:10:00+09:00",
+  "published_at": "2026-11-20T09:11:00+09:00",
+  "snapshot": {
+    "snapshot_id": "21000000-0000-4000-8000-000000000011",
+    "scope": "합성 KRX 정규장 관측",
+    "screened_count": 2,
+    "coverage": "complete",
+    "gaps": [],
+    "sources": [{
+      "source_id": "quote-0910",
+      "publisher": "Fixture",
+      "title": "09:10 합성 시세",
+      "known_at": "2026-11-20T09:10:00+09:00",
+      "excerpt": "A +3%, B +1% (시초가 대비). A 누적 거래대금 100000000원.",
+      "document_ref": "fixture-kr-quotes-0910"
+    }]
+  },
+  "report": {
+    "title": "합성 장중판",
+    "summary": "09:10에 장전 2번 A가 장전 1번 B보다 강하다.",
+    "themes": [],
+    "body_markdown": "## 09:10 비교\n\n시초가 대비 A +3%, B +1%다. 다음 관측에서 A 거래대금을 재확인한다.",
+    "candidates": [
+      {"candidate_id": "KRX:000002", "name": "Fixture A", "status": "priority", "reason": "시초가 대비 +3%", "recheck": "다음 구간 거래대금", "evidence": [{"type": "fact", "text": "09:10 A의 시초가 대비 수익률은 +3%다.", "source_ids": ["quote-0910"]}]},
+      {"candidate_id": "KRX:000001", "name": "Fixture B", "status": "watch", "reason": "시초가 대비 +1%", "recheck": "A와 수익률 격차", "evidence": [{"type": "fact", "text": "09:10 B의 시초가 대비 수익률은 +1%다.", "source_ids": ["quote-0910"]}]}
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "edition_id": "11000000-0000-4000-8000-000000000012",
+  "market": "KR",
+  "trade_date": "2026-11-20",
+  "kind": "intraday",
+  "baseline_edition_id": "11000000-0000-4000-8000-000000000001",
+  "parent_edition_id": "11000000-0000-4000-8000-000000000011",
+  "source_cutoff_at": "2026-11-20T09:15:00+09:00",
+  "published_at": "2026-11-20T09:16:00+09:00",
+  "snapshot": {
+    "snapshot_id": "21000000-0000-4000-8000-000000000012",
+    "scope": "합성 KRX 정규장 관측",
+    "screened_count": 2,
+    "coverage": "complete",
+    "gaps": [],
+    "sources": [
+      {"source_id": "quote-0910", "publisher": "Fixture", "title": "09:10 합성 시세", "known_at": "2026-11-20T09:10:00+09:00", "excerpt": "A +3%, B +1% (시초가 대비). A 누적 거래대금 100000000원.", "document_ref": "fixture-kr-quotes-0910"},
+      {"source_id": "quote-0915", "publisher": "Fixture", "title": "09:15 합성 시세", "known_at": "2026-11-20T09:15:00+09:00", "excerpt": "A 누적 거래대금 150000000원.", "document_ref": "fixture-kr-quotes-0915"}
+    ]
+  },
+  "report": {
+    "title": "합성 장중 수정판",
+    "summary": "09:10 비교에 A의 09:10~09:15 구간 거래대금을 추가한다.",
+    "themes": [],
+    "body_markdown": "## 09:15 추가 관측\n\nA의 직전 5분간 거래대금은 50000000원이다.",
+    "candidates": [
+      {"candidate_id": "KRX:000002", "name": "Fixture A", "status": "priority", "reason": "직전 5분간 거래대금 50000000원", "recheck": "다음 구간 거래대금", "evidence": [{"type": "fact", "text": "09:15 누적 거래대금에서 09:10 누적 거래대금을 뺀 값은 50000000원이다.", "source_ids": ["quote-0910", "quote-0915"]}]},
+      {"candidate_id": "KRX:000001", "name": "Fixture B", "status": "watch", "reason": "09:10 시초가 대비 +1%", "recheck": "새 시세 확인", "evidence": [{"type": "fact", "text": "B의 마지막 합성 관측은 09:10이다.", "source_ids": ["quote-0910"]}]}
+    ]
+  }
+}
