@@ -34,7 +34,7 @@ from starlette.routing import Route
 from protocol.v1.runtime.market_edition_reader import MarketEditionReader
 from protocol.v1.runtime.reference_composition import build_reference_gateway
 from protocol.v1.runtime.strategy_draft import ACTION as SAVE_DRAFT, StrategyDraftService, StrategyDraftStore
-from protocol.v1.security.oauth_resource import JWTTokenVerifier, load_oauth_resource
+from protocol.v1.security.oauth_resource import JWTTokenVerifier, load_market_edition_intraday_grants, load_oauth_resource
 from protocol.v1.security.trusted_approval import TrustedApprovalStore
 from protocol.v1.transport.client_schema import client_tool_schema
 from protocol.v1.transport.client_write_format import (
@@ -56,8 +56,8 @@ def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
     resource = surface.config
     metadata_url = build_resource_metadata_url(AnyHttpUrl(resource.resource_url))
 
-    def read_edition(edition_id: str, scope_id: str) -> dict:
-        reader = MarketEditionReader(database, scope_id=scope_id)
+    def read_edition(edition_id: str, scope_id: str, allow_intraday: bool) -> dict:
+        reader = MarketEditionReader(database, scope_id=scope_id, allow_intraday=allow_intraday)
         return reader.get_market_edition_detail(edition_id=edition_id)
 
     async def get_edition(request):
@@ -71,7 +71,10 @@ def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
         edition_id = request.path_params["edition_id"]
         if MARKET_EDITION_ID.fullmatch(edition_id) is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
-        result = await anyio.to_thread.run_sync(read_edition, edition_id, grant.market_edition_scope_id)
+        allow_intraday = (grant.subject, grant.client_id) in surface.market_edition_intraday_grants
+        result = await anyio.to_thread.run_sync(
+            read_edition, edition_id, grant.market_edition_scope_id, allow_intraday,
+        )
         if result["status"] == "not_found":
             return JSONResponse({"error": "not_found"}, status_code=404)
         if result["status"] != "ok":
@@ -150,13 +153,15 @@ class DiagnosticTokenVerifier:
 def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWriteSurface | None = None,
                     strategy_drafts: StrategyDraftStore | None = None,
                     market_edition_database: Path | None = None,
+                    market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset(),
                     diagnostics: TransportDiagnostics | None = None, write_input_format: str = "object"):
     if write_input_format not in {"object", "json-string"} or (write_input_format == "json-string" and writes is None):
         raise ValueError("Invalid HTTP write input format")
     if writes is not None and writes.resource != verifier.config:
         raise ValueError("Read and write OAuth resource bindings must match")
     surface = RemoteReadSurface(gateway, verifier.config, strategy_drafts=strategy_drafts,
-                                market_edition_database=market_edition_database)
+                                market_edition_database=market_edition_database,
+                                market_edition_intraday_grants=market_edition_intraday_grants)
 
     async def list_tools(ctx, params):
         if params is not None and params.cursor:
@@ -334,6 +339,8 @@ def main() -> int:
     parser.add_argument("--tunnel-draft-review-root", type=Path, help="Shared private tunnel review directory for browser approvals")
     parser.add_argument("--market-edition-database", type=Path,
                         help="Existing market edition SQLite database for grant-scoped MCP and HTTP JSON reads")
+    parser.add_argument("--market-edition-intraday-grants", type=Path,
+                        help="Separate operator-owned intraday read grants for existing OAuth identities")
     parser.add_argument("--plan-verification-root", type=Path)
     parser.add_argument("--plan-verification-id", help="Optional verification: namespace backed by a separate synthetic Plan store")
     parser.add_argument("--historical-decision-root", type=Path)
@@ -359,6 +366,11 @@ def main() -> int:
                 and not MarketEditionReader(market_edition_database, scope_id="preflight").schema_readable()):
             raise ValueError("Market edition database unavailable")
         verifier = load_oauth_resource(args.oauth_config, args.public_jwks, args.token_introspection_config)
+        intraday_grants = frozenset()
+        if args.market_edition_intraday_grants is not None:
+            if market_edition_database is None:
+                raise ValueError("Intraday grants require a market edition database")
+            intraday_grants = load_market_edition_intraday_grants(args.market_edition_intraday_grants, verifier.config)
         runtime_args = dict(
             runtime_root=args.runtime_root, manifest=args.manifest,
             personal_data_root=args.personal_data_root,
@@ -490,12 +502,13 @@ def main() -> int:
                 args.historical_transaction_root, args.portfolio_checkpoint_root,
                 args.write_config, args.approval_store_root, args.strategy_draft_root,
                 args.tunnel_draft_config, args.tunnel_draft_review_root, args.token_introspection_config,
-                market_edition_database,
+                market_edition_database, args.market_edition_intraday_grants,
             ) if path is not None)
             diagnostics = private_transport_diagnostics(args.transport_diagnostics_root, protected,
                 set(READ_TOOLS) | UPDATE_TOOLS | APPLY_TOOLS.keys() | {WRITE_CONTRACT_TOOL})
         app = create_http_app(gateway, verifier, writes=writes, strategy_drafts=strategy_drafts,
-                              market_edition_database=market_edition_database, diagnostics=diagnostics,
+                              market_edition_database=market_edition_database,
+                              market_edition_intraday_grants=intraday_grants, diagnostics=diagnostics,
                               write_input_format=args.write_input_format)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         sys.stderr.write("InvestKitchen HTTP MCP configuration error\n")

@@ -4,7 +4,7 @@
   "tools": [
     {
       "name": "get_market_edition",
-      "description": "Open a committed Korean preopen edition by market=KR, trade_date and kind=preopen. Keep the displayed edition_id and numbered candidate_ids for follow-ups. For later pages use that edition_id. When an edition for the requested date is absent, report that it was not published.",
+      "description": "Open a committed Korean edition by market=KR, trade_date and kind. Intraday requires a separate operator grant. Keep the displayed edition_id and candidate_ids for follow-ups and later pages. For intraday, baseline_edition_id is the fixed preopen edition and parent_edition_id is the preceding intraday revision. Preserve those IDs in comparisons and never substitute the latest revision for one already displayed. Optionally supply a calendar-confirmed earlier trading date as comparison_trade_date to retrieve the prior edition ID as of this edition's source cutoff. Report an absent edition for the requested date as not published.",
       "read_only": true,
       "required_permissions": ["market_edition.read"],
       "input_schema": {
@@ -12,7 +12,8 @@
         "properties": {
           "market": {"type": "string", "enum": ["KR"]},
           "trade_date": {"type": "string", "format": "date"},
-          "kind": {"type": "string", "enum": ["preopen"]},
+          "kind": {"type": "string", "enum": ["preopen", "intraday"]},
+          "comparison_trade_date": {"type": "string", "format": "date"},
           "edition_id": {"type": "string", "minLength": 1},
           "offset": {"type": "integer", "minimum": 0},
           "limit": {"type": "integer", "minimum": 1, "maximum": 30}
@@ -24,7 +25,7 @@
     },
     {
       "name": "get_market_candidate_evidence",
-      "description": "Read the selected candidate's evidence from the Korean preopen edition already displayed. For '2번 왜?' pass the displayed second candidate_id and its edition_id even when a newer revision exists. Return the source excerpts and known gaps.",
+      "description": "Read the selected candidate's evidence from the Korean edition already displayed. For '2번 왜?' pass the displayed second candidate_id and its edition_id even when a newer revision exists. Return the source excerpts and known gaps. For intraday, retain the returned baseline_edition_id and parent_edition_id when interpreting the source excerpts.",
       "read_only": true,
       "required_permissions": ["market_edition.read"],
       "input_schema": {

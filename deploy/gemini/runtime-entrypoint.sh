@@ -44,6 +44,9 @@ case "${INVESTKITCHEN_MARKET_EDITION_READ:-disabled}" in
     ;;
   *) echo "InvestKitchen HTTP MCP market edition configuration error" >&2; exit 2 ;;
 esac
+if [ -n "${INVESTKITCHEN_MARKET_EDITION_INTRADAY_GRANTS_FILE:-}" ]; then
+  set -- "$@" --market-edition-intraday-grants "$INVESTKITCHEN_MARKET_EDITION_INTRADAY_GRANTS_FILE"
+fi
 if [ "${INVESTKITCHEN_PREFLIGHT_ONLY:-0}" = 1 ]; then
   set -- "$@" --check-config
 fi
