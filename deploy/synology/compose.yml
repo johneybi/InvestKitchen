@@ -36,6 +36,7 @@ services:
       INVESTKITCHEN_SESSION_MATERIALIZATION: ${INVESTKITCHEN_SESSION_MATERIALIZATION:-disabled}
       INVESTKITCHEN_SESSION_EXCHANGE_BOUND: ${INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT:+configured}
       INVESTKITCHEN_MARKET_PROVIDER: ${INVESTKITCHEN_MARKET_PROVIDER:-none}
+      INVESTKITCHEN_MARKET_EDITION_READ: ${INVESTKITCHEN_MARKET_EDITION_READ:-disabled}
       INVESTKITCHEN_MARKET_SECRET_FILE: /run/secrets/toss_market_readonly
       INVESTKITCHEN_ACCOUNT_SYNC: ${INVESTKITCHEN_ACCOUNT_SYNC:-disabled}
       INVESTKITCHEN_ACCOUNT_BINDING_FILE: /run/secrets/account_bindings
@@ -72,6 +73,9 @@ services:
     volumes:
       - personal_data:/var/lib/trademind/personal:ro
       - runtime_state:/var/lib/trademind/state
+      # Mask the historical receiver location inside the writable Core state mount.
+      - ${INVESTKITCHEN_MARKET_EDITION_STATE_HOST:-disabled_market_editions}:/var/lib/trademind/state/market-edition:ro
+      - ${INVESTKITCHEN_MARKET_EDITION_GRANT_HOST_DIR:-disabled_edition_grant}:/run/investkitchen/market-edition:ro
       - runtime_backups:/var/lib/trademind/backups
       - ${INVESTKITCHEN_SESSION_EXCHANGE_HOST_ROOT:-session_exchange}:/var/lib/trademind/session-exchange
     networks:
@@ -103,6 +107,8 @@ secrets:
     file: ${INVESTKITCHEN_NHPLUG_ACCOUNT_SECRET_HOST_FILE:-./nhplug-account-readonly.example.json}
 
 volumes:
+  disabled_market_editions:
+  disabled_edition_grant:
   session_exchange:
   personal_data:
     driver: local

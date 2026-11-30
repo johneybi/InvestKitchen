@@ -151,6 +151,25 @@ fallback without Docker/root access:
 The wrapper runs Synology Python 3.10 against a pinned InvestKitchen source tree
 and the live state root. Pending previews are private, one-shot, and stale-checked.
 
+## Core preopen edition reader
+
+To enable the preopen tools on the private Core tunnel, set `INVESTKITCHEN_MARKET_EDITION_READ=enabled`,
+`INVESTKITCHEN_MARKET_EDITION_STATE_HOST` to the receiver's existing database directory, and
+`INVESTKITCHEN_MARKET_EDITION_GRANT_HOST_DIR` to a separate Core-readable directory containing `read-grant.json`.
+Set the grant's `instance_id` to the Core instance, `scope_id` to the approved publication scope,
+and `permissions` to `["market_edition.read"]`. Keep the grant on the NAS. Replace it atomically or
+remove it to revoke the tools. Core mounts both directories read-only and the installer checks them
+under the runtime UID before cutover. The existing receiver continues to own database writes and recovery.
+
+For an adopted Core, use the verified controller from this release and select the approved Core
+run explicitly with `deploy-release.py CONFIG poll --run-id RUN_ID --allow-core-edition-env`.
+This allows only the three listed settings to be added. The controller checks that the retained
+Compose configuration renders identically and that the candidate uses both intended read-only
+bind mounts. The original environment stays with the retained release for rollback. If cutover
+fails and the baseline is restored, use `retry --allow-core-edition-env` after addressing the failure.
+Before releasing a different candidate after rollback, restore the operator environment to match
+the running release. Regular deployments continue to require matching configured environments.
+
 ## Codex MCP client
 
 Codex can use the same authoritative state without enabling writes in the

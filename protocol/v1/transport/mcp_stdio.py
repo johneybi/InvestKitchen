@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade  # noqa: E402
+from protocol.v1.runtime.market_edition_reader import MarketEditionAccess  # noqa: E402
 from protocol.v1.runtime.reference_composition import build_reference_gateway  # noqa: E402
 from protocol.v1.transport.stdio_rpc import (  # noqa: E402
     LocalToolRouter,
@@ -207,9 +208,10 @@ class TradeMindMCPServer:
         catalog: dict[str, Any] | None = None,
         visibility_filter: ToolVisibilityFilter | None = None,
         tool_authorizer: ToolAuthorizer | None = None,
+        market_editions: MarketEditionAccess | None = None,
     ) -> None:
         self.gateway = gateway
-        self.router = LocalToolRouter(gateway, catalog=catalog)
+        self.router = LocalToolRouter(gateway, catalog=catalog, market_editions=market_editions)
         # These hooks are the transport/auth integration seam. The local
         # read-only smoke server leaves them unset; a remote deployment can
         # inject a server-side Principal/Grant-bound policy without trusting
@@ -418,6 +420,8 @@ def main() -> int:
     parser.add_argument("--read-only-stores", action="store_true")
     parser.add_argument("--write-principal", type=Path)
     parser.add_argument("--write-grant", type=Path)
+    parser.add_argument("--market-edition-read-grant", type=Path)
+    parser.add_argument("--market-edition-database", type=Path)
     args = parser.parse_args()
     try:
         write_principal = None
@@ -470,10 +474,16 @@ def main() -> int:
             account_observation_key_file=args.account_observation_key_file,
             account_observation_read_only=args.account_observation_read_only,
         )
+        market_editions = None
+        if bool(args.market_edition_read_grant) != bool(args.market_edition_database):
+            raise ValueError("Market edition grant and database must be supplied together")
+        if args.market_edition_read_grant is not None:
+            market_editions = MarketEditionAccess(args.market_edition_read_grant, args.market_edition_database,
+                                                 gateway.get_capabilities().get("instance_id"))
     except (OSError, ValueError):
         sys.stderr.write("TradeMind MCP configuration error\n")
         return 2
-    server = TradeMindMCPServer(gateway, catalog=load_tool_catalog())
+    server = TradeMindMCPServer(gateway, catalog=load_tool_catalog(), market_editions=market_editions)
     return serve_lines(server, sys.stdin, sys.stdout)
 
 

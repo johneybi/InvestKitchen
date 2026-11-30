@@ -135,12 +135,16 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
         "apply_opinion_weighting_update",
         "get_market_quote",
         "get_market_ohlcv",
+        "get_market_edition",
+        "get_market_candidate_evidence",
         "build_decision_context",
         "get_decision_history",
         "get_transactions",
         "start_reflection",
     }
     by_name = {tool["name"]: tool for tool in catalog["tools"]}
+    assert by_name["get_market_edition"]["required_permissions"] == ["market_edition.read"]
+    assert by_name["get_market_candidate_evidence"]["required_permissions"] == ["market_edition.read"]
     assert by_name["preview_knowledge_update"]["read_only"] is True
     assert by_name["preview_portfolio_update"]["read_only"] is True
     assert by_name["preview_account_sync"]["read_only"] is True

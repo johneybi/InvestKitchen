@@ -149,10 +149,12 @@ def config_at(root, target):
     return config
 
 
-def invoke(config, command, monkeypatch, capsys, error=None, *, run_id=None):
+def invoke(config, command, monkeypatch, capsys, error=None, *, run_id=None, allow_core_edition_env=False):
     args = [str(SCRIPTS / "deploy-release.py"), str(config), command]
     if run_id is not None:
         args.extend(["--run-id", str(run_id)])
+    if allow_core_edition_env:
+        args.append("--allow-core-edition-env")
     monkeypatch.setattr(sys, "argv", args)
     if not error:
         cli.main()
@@ -472,3 +474,80 @@ def test_core_uses_existing_preflight_and_cutover_shells(host, monkeypatch, caps
     assert any(command[-6:] == ["up", "-d", "--no-build", "--pull", "never", "runtime"]
                for command in trace)
     assert sum(command[0] == "load" for command in trace) == 1
+
+
+def test_explicit_core_edition_enablement_keeps_the_original_rollback_environment(host, monkeypatch, capsys):
+    root = host.root
+    config = config_at(root, "core")
+    service_env = root / "service.env"
+    original_env = "INVESTKITCHEN_PORTFOLIO_AUTHORITY=personal-data\n"
+    service_env.write_text(original_env)
+    for name in ("runtime-data/personal/personal-data-manifest.json", "secrets/trademind-runtime-api-key"):
+        path = root / name
+        path.parent.mkdir(parents=True)
+        path.write_text("fixture")
+    for name in ("runtime-data/state", "runtime-data/backups", "receiver data", "edition grant"):
+        (root / name).mkdir(parents=True)
+    baseline = image_ref("core", BASE, 1)
+    (root / "docker.json").write_text(json.dumps({
+        "images": {baseline: "sha256:" + "1" * 64 + f" linux/amd64 {BASE}"},
+        "container": {"image": baseline, "status": "healthy"},
+    }))
+    invoke(config, "adopt", monkeypatch, capsys)
+    rollback_env = root / "control/baseline/deploy.env"
+    before = rollback_env.read_bytes()
+    host.publish(2, "core", NEXT, BASE)
+    settings = {
+        "INVESTKITCHEN_MARKET_EDITION_STATE_HOST": root / "receiver data",
+        "INVESTKITCHEN_MARKET_EDITION_GRANT_HOST_DIR": root / "edition grant",
+    }
+    enabled_env = original_env + f"{cli.CORE_EDITION_MODE}=enabled\n" + "".join(
+        f"{name}='{path}'\n" for name, path in settings.items()
+    )
+    service_env.write_text(enabled_env)
+
+    compose = cli.Deployment.compose
+    compose_drift = False
+    writable_mount = False
+
+    def render(self, directory, *args, capture=False, env_file=None):
+        if args == ("config",) and capture:
+            if env_file is not None:
+                assert f"TRADEMIND_RUNTIME_IMAGE_REF={baseline}\n" in env_file.read_text()
+            return "different effective config" if compose_drift and env_file else "unchanged effective config"
+        if args == ("config", "--format", "json") and capture:
+            return json.dumps({"services": {"runtime": {
+                "environment": {cli.CORE_EDITION_MODE: "enabled"},
+                "volumes": [{"target": destination, "source": str(settings[name]), "type": "bind",
+                             "read_only": not writable_mount}
+                            for name, destination in cli.CORE_EDITION_MOUNTS.items()],
+            }}})
+        return compose(self, directory, *args, capture=capture, env_file=env_file)
+
+    monkeypatch.setattr(cli.Deployment, "compose", render)
+    invoke(config, "poll", monkeypatch, capsys, "deployment environment changed", run_id=2)
+    invoke(config, "poll", monkeypatch, capsys, "requires an explicit Core release", allow_core_edition_env=True)
+
+    service_env.write_text(enabled_env + "UNRELATED_SETTING=changed\n")
+    invoke(config, "poll", monkeypatch, capsys, "only the three Core edition", run_id=2, allow_core_edition_env=True)
+    service_env.write_text(enabled_env)
+    compose_drift = True
+    invoke(config, "poll", monkeypatch, capsys, "changed the retained Compose", run_id=2, allow_core_edition_env=True)
+    compose_drift = False
+    writable_mount = True
+    invoke(config, "poll", monkeypatch, capsys, "does not match the read-only", run_id=2, allow_core_edition_env=True)
+    writable_mount = False
+    assert not any("up" in command for command in calls(root))
+
+    fail = root / "fail-cutover"
+    fail.write_text(NEXT)
+    invoke(config, "poll", monkeypatch, capsys, "cutover failed and recovery completed",
+           run_id=2, allow_core_edition_env=True)
+    assert json.loads(invoke(config, "status", monkeypatch, capsys))["current"] == BASE
+    assert rollback_env.read_bytes() == before
+    fail.unlink()
+    assert f"Verified core {NEXT}" in invoke(config, "retry", monkeypatch, capsys, allow_core_edition_env=True)
+    invoke(config, "rollback", monkeypatch, capsys)
+    assert json.loads(invoke(config, "status", monkeypatch, capsys))["current"] == BASE
+    assert rollback_env.read_bytes() == before
+    assert any(any("MarketEditionAccess" in argument for argument in command) for command in calls(root))

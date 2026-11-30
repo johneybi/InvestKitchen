@@ -1,15 +1,56 @@
 """Read committed market editions. The caller supplies an already authorized scope."""
 
 from contextlib import closing
+from datetime import date
 import json
+import os
 from pathlib import Path
 import sqlite3
 
 
 PAGE_BYTES = 32 * 1024
 EDITION_FIELDS = ("edition_id", "market", "trade_date", "kind")
+EDITION_COLUMNS = "edition_id, market, trade_date, kind, revision, publisher_id, accepted_at, payload"
 CANDIDATE_FIELDS = ("candidate_id", "name", "status", "reason", "recheck")
 SOURCE_FIELDS = ("source_id", "publisher", "title", "known_at", "excerpt", "url", "document_ref")
+EDITION_TOOLS = {"get_market_edition", "get_market_candidate_evidence"}
+
+
+def readonly_edition_mounts(grant: Path, database: Path) -> bool:
+    try:
+        return all(path.resolve() == path and os.statvfs(path.parent).f_flag & os.ST_RDONLY
+                   for path in (grant, database))
+    except (OSError, RuntimeError):
+        return False
+
+
+class MarketEditionAccess:
+    """Resolve the operator's grant for the current Core instance on each read."""
+
+    def __init__(self, grant: Path, database: Path, instance_id: str):
+        self.grant = grant
+        self.database = database
+        self.instance_id = instance_id
+
+    def reader(self) -> "MarketEditionReader | None":
+        try:
+            if self.grant.is_symlink() or self.database.is_symlink():
+                return None
+            grant = json.loads(self.grant.read_text(encoding="utf-8"))
+            if (not isinstance(grant, dict) or not self.instance_id
+                    or set(grant) != {"instance_id", "scope_id", "permissions"}
+                    or grant["instance_id"] != self.instance_id
+                    or grant["permissions"] != ["market_edition.read"]):
+                return None
+            return MarketEditionReader(self.database, scope_id=grant["scope_id"])
+        except (OSError, ValueError):
+            return None
+
+    def verify_deployment(self) -> bool:
+        reader = self.reader()
+        if reader is None or not readonly_edition_mounts(self.grant, self.database):
+            return False
+        return reader.schema_readable()
 
 
 def _fields(record, keys):
@@ -47,16 +88,15 @@ def _encoded(page):
 class MarketEditionReader:
     """The writer owns validation and recovery. Opening this reader never creates a DB."""
 
-    def __init__(self, database: Path, *, scope_id: str, viewer_editions_url: str):
-        if not scope_id:
+    def __init__(self, database: Path, *, scope_id: str, viewer_editions_url: str | None = None):
+        if not isinstance(scope_id, str) or not scope_id.strip():
             raise ValueError("an authorized market edition scope is required")
         self._scope = scope_id
         self._uri = database.resolve().as_uri() + "?mode=ro"
-        self._viewer = viewer_editions_url.rstrip("/")
+        self._viewer = viewer_editions_url.rstrip("/") if viewer_editions_url else None
 
     def _read(self, *, edition_id=None, stream=None):
-        columns = "edition_id, market, trade_date, kind, revision, publisher_id, accepted_at, payload"
-        query = f"SELECT {columns} FROM editions WHERE scope_id = ?"
+        query = f"SELECT {EDITION_COLUMNS} FROM editions WHERE scope_id = ? AND market = 'KR' AND kind = 'preopen'"
         if stream is None:
             query += " AND edition_id = ?"
             parameters = (self._scope, edition_id)
@@ -73,6 +113,14 @@ class MarketEditionReader:
             raise ValueError("stored edition identifiers disagree")
         return row, payload
 
+    def schema_readable(self) -> bool:
+        try:
+            with closing(sqlite3.connect(self._uri, uri=True)) as db:
+                db.execute(f"SELECT scope_id, {EDITION_COLUMNS} FROM editions LIMIT 0")
+            return True
+        except sqlite3.Error:
+            return False
+
     def get_market_edition(self, *, market=None, trade_date=None, kind=None,
                            edition_id=None, offset=0, limit=15):
         _validate_page(offset, limit, 30)
@@ -80,6 +128,8 @@ class MarketEditionReader:
         if edition_id is None:
             if not all(stream) or offset:
                 raise ValueError("the first page requires a complete stream, later pages an edition ID")
+            if market != "KR" or kind != "preopen" or date.fromisoformat(trade_date).isoformat() != trade_date:
+                raise ValueError("the stream requires a KR preopen edition and a YYYY-MM-DD trading date")
         elif not edition_id or any(value is not None for value in stream):
             raise ValueError("select either a stream or an edition ID")
         try:
@@ -98,8 +148,9 @@ class MarketEditionReader:
                 **_fields(snapshot, ("snapshot_id", "scope", "coverage", "gaps", "screened_count")),
                 **_fields(report, ("title", "summary", "themes")),
                 "candidate_count": len(candidates),
-                "edition_url": f"{self._viewer}/{row['edition_id']}",
             }
+            if self._viewer is not None:
+                header["edition_url"] = f"{self._viewer}/{row['edition_id']}"
             return _page(header, "candidates", candidates, offset, limit)
         except (sqlite3.Error, ValueError, TypeError, KeyError):
             return {"status": "unavailable"}

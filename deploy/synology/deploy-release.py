@@ -20,6 +20,11 @@ from release_github import GitHub
 HERE = Path(__file__).resolve().parent
 INSPECT_IMAGE = '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
 INSPECT_CONTAINER = '{{.Image}} {{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}'
+CORE_EDITION_MODE = "INVESTKITCHEN_MARKET_EDITION_READ"
+CORE_EDITION_MOUNTS = {
+    "INVESTKITCHEN_MARKET_EDITION_STATE_HOST": "/var/lib/trademind/state/market-edition",
+    "INVESTKITCHEN_MARKET_EDITION_GRANT_HOST_DIR": "/run/investkitchen/market-edition",
+}
 MARKET_PROBE = r"""
 from datetime import datetime, timezone
 from pathlib import Path
@@ -141,10 +146,10 @@ class Deployment:
     def directory(self, record):
         return self.root / record["directory"]
 
-    def compose(self, directory, *args, capture=False):
+    def compose(self, directory, *args, capture=False, env_file=None):
         return self.run("Compose " + args[0], [
             self.docker, "compose", "--project-name", self.project,
-            "--env-file", str(directory / "deploy.env"),
+            "--env-file", str(directory / "deploy.env" if env_file is None else env_file),
             "-f", str(directory / COMPOSE_FILES[self.target][0]), *args,
         ], capture=capture)
 
@@ -256,15 +261,56 @@ class Deployment:
         self.save()
         print(f"Verified {self.target} {candidate['source_sha']}.", flush=True)
 
-    def install(self, candidate):
+    def verify_transition_env(self, current, candidate, *, allow_core_edition_env):
+        current_dir, candidate_dir = self.directory(current), self.directory(candidate)
+        current_env = self.source_env(path=current_dir / "deploy.env")
+        candidate_path = candidate_dir / "deploy.env"
+        candidate_env = self.source_env(path=candidate_path)
+        if candidate_env == current_env:
+            return
+        require(self.core and allow_core_edition_env, "deployment environment changed since the verified version")
+
+        edition_keys = {CORE_EDITION_MODE, *CORE_EDITION_MOUNTS}
+        additions, retained = {}, []
+        for line in candidate_env.split("\n"):
+            key, _, value = line.partition("=")
+            if key in edition_keys:
+                require(key not in additions, "duplicate Core edition environment setting")
+                additions[key] = value
+            else:
+                retained.append(line)
+        require("\n".join(retained).strip() == current_env and additions.keys() == edition_keys
+                and additions[CORE_EDITION_MODE] in ("enabled", "'enabled'", '"enabled"'),
+                "only the three Core edition enablement settings may be added")
+
+        # Re-render the retained Compose file using the staged configuration and
+        # the retained image. Both archived environments stay untouched.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.root) as staged:
+            staged.write(self.source_env(current["image"], path=candidate_path))
+            staged.flush()
+            baseline = self.compose(current_dir, "config", capture=True)
+            require(baseline == self.compose(current_dir, "config", capture=True, env_file=Path(staged.name)),
+                    "Core edition settings changed the retained Compose configuration")
+
+        rendered = json.loads(self.compose(candidate_dir, "config", "--format", "json", capture=True))
+        service = rendered["services"][self.service]
+        mounts = {mount["target"]: mount for mount in service["volumes"]}
+        require(service["environment"].get(CORE_EDITION_MODE) == "enabled",
+                "candidate does not enable Core edition reads")
+        for key, target in CORE_EDITION_MOUNTS.items():
+            mount = mounts.get(target, {})
+            require(mount.get("type") == "bind" and mount.get("read_only") is True
+                    and Path(mount.get("source", "")).is_absolute()
+                    and mount["source"] == additions[key].strip("'\""),
+                    "candidate Core edition bind mount does not match the read-only configuration")
+
+    def install(self, candidate, *, allow_core_edition_env=False):
         current = self.state["current"]
         directory = self.directory(candidate)
         if current:
             require(candidate["rollback_from"] == current["source_sha"],
                     "release rollback SHA does not match the verified active version")
-            require(self.source_env(path=self.directory(current) / "deploy.env")
-                    == self.source_env(path=directory / "deploy.env"),
-                    "deployment environment changed since the verified version")
+            self.verify_transition_env(current, candidate, allow_core_edition_env=allow_core_edition_env)
             self.ensure_image(current)
             self.readiness(current, wait=False)
         else:
@@ -329,7 +375,7 @@ class Deployment:
         directory.rename(final)
         sync_directory(self.root)
 
-    def poll(self, github, run_id=None):
+    def poll(self, github, run_id=None, *, allow_core_edition_env=False):
         current = self.state["current"]
         baseline = current["source_sha"] if current else "none"
         handled_runs = set(self.state.get("handled_runs", ()))
@@ -377,7 +423,7 @@ class Deployment:
             candidate["superseded_runs"] = [entry[0]["run_number"] for entry in superseded]
             (directory / "deploy.env").write_text(self.source_env(candidate["image"]), encoding="utf-8")
             self.keep_bundle(directory, candidate)
-            self.install(candidate)
+            self.install(candidate, allow_core_edition_env=allow_core_edition_env)
 
 
 def main():
@@ -385,6 +431,8 @@ def main():
     parser.add_argument("config", type=Path)
     parser.add_argument("command", choices=("poll", "adopt", "retry", "rollback", "status"))
     parser.add_argument("--run-id", type=int, help="poll one approved GitHub run when listing is unavailable")
+    parser.add_argument("--allow-core-edition-env", action="store_true",
+                        help="verify three additive edition settings for an explicit Core release or retry")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -395,6 +443,9 @@ def main():
         root = private(Path(config["control_dir"]), directory=True)
         with locked(root) as lock_fd:
             deployment = Deployment(config, root, lock_fd)
+            require(not args.allow_core_edition_env
+                    or (deployment.core and (args.run_id is not None or args.command == "retry")),
+                    "--allow-core-edition-env requires an explicit Core release or retry")
             if args.command == "status":
                 status = {key: value["source_sha"] if value else None for key, value in (
                     ("current", deployment.state["current"]), ("previous", deployment.state["previous"]),
@@ -418,7 +469,7 @@ def main():
                 require(failed, "no failed cutover is recorded")
                 require(deployment.source_env(path=deployment.directory(failed) / "deploy.env")
                         == deployment.source_env(), "deployment environment changed since failed cutover")
-                deployment.install(failed)
+                deployment.install(failed, allow_core_edition_env=args.allow_core_edition_env)
             else:
                 repository = config["repository"]
                 operators = config["operator_ids"]
@@ -427,7 +478,8 @@ def main():
                         "configure the GitHub repository and trusted operator IDs")
                 token = private(Path(config["token_file"])).read_text(encoding="utf-8").strip()
                 require(token and not any(value.isspace() for value in token), "invalid GitHub read token")
-                deployment.poll(GitHub(repository, operators, token), args.run_id)
+                deployment.poll(GitHub(repository, operators, token), args.run_id,
+                                allow_core_edition_env=args.allow_core_edition_env)
     except ReleaseError as error:
         parser.exit(1, f"{error}\n")
     except (OSError, ValueError, TypeError, KeyError, BadZipFile):

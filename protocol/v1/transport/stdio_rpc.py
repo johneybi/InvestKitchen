@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade  # noqa: E402
 from protocol.v1.adapters.reflection_adapter import ReflectionQuoteReader  # noqa: E402
+from protocol.v1.runtime.market_edition_reader import EDITION_TOOLS, MarketEditionAccess  # noqa: E402
 
 
 CATALOG_PATH = Path(__file__).with_name("tool_catalog.json")
@@ -103,8 +104,10 @@ def _validate_schema(value: Any, schema: dict[str, Any], *, path: str = "argumen
 class LocalToolRouter:
     """Dispatch stable tool names to a ReadOnlyGatewayFacade."""
 
-    def __init__(self, gateway: ReadOnlyGatewayFacade, *, catalog: dict[str, Any] | None = None) -> None:
+    def __init__(self, gateway: ReadOnlyGatewayFacade, *, catalog: dict[str, Any] | None = None,
+                 market_editions: MarketEditionAccess | None = None) -> None:
         self.gateway = gateway
+        self.market_editions = market_editions
         self.catalog = catalog or load_tool_catalog()
         self.tools = {
             str(tool["name"]): tool
@@ -129,6 +132,8 @@ class LocalToolRouter:
         }
 
     def _runtime_available(self, name: str) -> bool:
+        if name in EDITION_TOOLS:
+            return self.market_editions is not None and self.market_editions.reader() is not None
         if name == "list_monitors":
             return self.gateway.monitor_reader is not None
         if name == "get_knowledge_generation":
@@ -172,6 +177,16 @@ class LocalToolRouter:
             return self.call_reflection(arguments)
         _validate_schema(arguments, tool["input_schema"])
 
+        if name in EDITION_TOOLS:
+            reader = self.market_editions.reader() if self.market_editions is not None else None
+            if reader is None:
+                raise RequestError("tool_not_found", "Unknown or unavailable tool")
+            try:
+                if name == "get_market_edition":
+                    return reader.get_market_edition(**arguments)
+                return reader.get_market_candidate_evidence(**arguments)
+            except ValueError as exc:
+                raise RequestError("invalid_arguments", "Invalid market edition selector or page") from exc
         if name == "get_workflow_protocol":
             from protocol.v1.workflows.protocols import get_workflow_protocol
             return get_workflow_protocol(arguments["workflow"])

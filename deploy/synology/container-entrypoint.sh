@@ -264,7 +264,26 @@ case "$MARKET_PROVIDER" in
     ;;
 esac
 
-MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS $SESSION_ARGS --manifest $INSTANCE_MANIFEST"
+EDITION_ARGS=""
+case "${INVESTKITCHEN_MARKET_EDITION_READ:-disabled}" in
+  disabled) ;;
+  enabled)
+    EDITION_DB=/var/lib/trademind/state/market-edition/editions.sqlite
+    EDITION_GRANT=/run/investkitchen/market-edition/read-grant.json
+    python3 - "$EDITION_GRANT" "$EDITION_DB" <<'PY'
+from pathlib import Path
+import sys
+from protocol.v1.runtime.market_edition_reader import readonly_edition_mounts
+
+if not readonly_edition_mounts(*map(Path, sys.argv[1:])):
+    raise SystemExit("InvestKitchen market edition mounts must be read-only")
+PY
+    EDITION_ARGS="--market-edition-read-grant $EDITION_GRANT --market-edition-database $EDITION_DB"
+    ;;
+  *) echo "InvestKitchen runtime configuration error: unsupported market edition read mode" >&2; exit 2 ;;
+esac
+
+MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS $SESSION_ARGS $EDITION_ARGS --manifest $INSTANCE_MANIFEST"
 
 exec /usr/bin/tunnel-client-runtime run \
   --control-plane.tunnel-id "$TRADEMIND_TUNNEL_ID" \

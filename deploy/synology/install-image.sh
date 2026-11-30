@@ -104,6 +104,52 @@ if [ "$SESSION_MODE" = "enabled" ] || [ -n "$EXCHANGE" ]; then
   done
 fi
 
+edition_host_directory() {
+  case "$1" in /*) ;; *) return 1 ;; esac
+  resolved=$(CDPATH='' cd "$1" 2>/dev/null && pwd -P) || return 1
+  [ "$resolved" != / ] || return 1
+  printf '%s\n' "$resolved"
+}
+
+directories_overlap() {
+  case "$1/" in "$2/"*) return 0 ;; esac
+  case "$2/" in "$1/"*) return 0 ;; esac
+  return 1
+}
+
+EDITION_MODE=$(read_literal_setting INVESTKITCHEN_MARKET_EDITION_READ)
+case "${EDITION_MODE:-disabled}" in
+  disabled) ;;
+  enabled)
+    EDITION_SOURCE=$(edition_host_directory "$(read_literal_setting INVESTKITCHEN_MARKET_EDITION_STATE_HOST)") &&
+    EDITION_GRANTS=$(edition_host_directory "$(read_literal_setting INVESTKITCHEN_MARKET_EDITION_GRANT_HOST_DIR)") || {
+      echo "Core market edition inputs require existing absolute directories." >&2; exit 2;
+    }
+    if directories_overlap "$EDITION_SOURCE" "$EDITION_GRANTS"; then
+      echo "Core market edition data and grant directories must be separate." >&2; exit 2
+    fi
+    for kind in STATE BACKUP SESSION_EXCHANGE; do
+      case "$kind" in
+        STATE) STORE=$(read_literal_setting TRADEMIND_STATE_ROOT); STORE=${STORE:-$ROOT/runtime-data/state} ;;
+        BACKUP) STORE=$(read_literal_setting TRADEMIND_BACKUP_ROOT); STORE=${STORE:-$ROOT/runtime-data/backups} ;;
+        SESSION_EXCHANGE) STORE=$EXCHANGE; [ -n "$STORE" ] || continue ;;
+      esac
+      STORE_REAL=$(edition_host_directory "$STORE") || exit 2
+      if directories_overlap "$EDITION_GRANTS" "$STORE_REAL"; then
+        echo "Core market edition grant overlaps a writable Core mount." >&2; exit 2
+      fi
+      # The read-only child mount covers this one historical state location.
+      if [ "$kind" = STATE ] && [ "$EDITION_SOURCE" = "$STORE_REAL/market-edition" ]; then
+        continue
+      fi
+      if directories_overlap "$EDITION_SOURCE" "$STORE_REAL"; then
+        echo "Core market edition data overlaps a writable Core mount." >&2; exit 2
+      fi
+    done
+    ;;
+  *) echo "Unsupported Core market edition read mode." >&2; exit 2 ;;
+esac
+
 # Load the exact prebuilt image; production Synology does not build it.
 LOAD_OUT=$(mktemp /tmp/trademind-docker-load.XXXXXX)
 PREFLIGHT_OUT=$(mktemp /tmp/trademind-mcp-preflight.XXXXXX)
@@ -165,6 +211,25 @@ esac
 
 cd "$REPO_ROOT"
 timeout "${DOCKER_TIMEOUT}s" "$DOCKER_BIN" compose --env-file "$ENV_FILE" -f deploy/synology/compose.yml config --quiet
+
+if [ "$EDITION_MODE" = enabled ]; then
+  CORE_INSTANCE=$(read_literal_setting INVESTKITCHEN_INSTANCE_ID)
+  timeout "${DOCKER_TIMEOUT}s" "$DOCKER_BIN" run --rm --network none --read-only \
+    --user "$RUNTIME_UID:$RUNTIME_GID" --entrypoint python3 \
+    -v "$EDITION_SOURCE:/var/lib/trademind/state/market-edition:ro" \
+    -v "$EDITION_GRANTS:/run/investkitchen/market-edition:ro" \
+    "$IMAGE_REF" -c '
+from pathlib import Path
+import sys
+from protocol.v1.runtime.market_edition_reader import MarketEditionAccess
+
+access = MarketEditionAccess(Path("/run/investkitchen/market-edition/read-grant.json"),
+                             Path("/var/lib/trademind/state/market-edition/editions.sqlite"),
+                             sys.argv[1])
+if not access.verify_deployment():
+    raise SystemExit("Core market edition database or instance grant unavailable")
+' "${CORE_INSTANCE:-investkitchen-personal-production}"
+fi
 
 CHECKPOINT_ARGS=""
 case "$PORTFOLIO_AUTHORITY" in
