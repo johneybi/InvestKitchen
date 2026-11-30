@@ -130,6 +130,8 @@ class LocalToolRouter:
     def _runtime_available(self, name: str) -> bool:
         if name == "list_monitors":
             return self.gateway.monitor_reader is not None
+        if name == "get_knowledge_generation":
+            return self.gateway.knowledge_generation_reader is not None
         if name == "get_account_state":
             return self.gateway.account_state_reader is not None
         if name == "get_plan_history":
@@ -138,6 +140,7 @@ class LocalToolRouter:
             "preview_plan_update",
             "apply_plan_update",
             "preview_knowledge_update",
+            "register_knowledge",
             "apply_knowledge_update",
             "preview_portfolio_update",
             "apply_portfolio_update",
@@ -166,6 +169,9 @@ class LocalToolRouter:
             raise RequestError("invalid_arguments", "Tool arguments must be an object")
         _validate_schema(arguments, tool["input_schema"])
 
+        if name == "get_workflow_protocol":
+            from protocol.v1.workflows.protocols import get_workflow_protocol
+            return get_workflow_protocol(arguments["workflow"])
         if name == "get_capabilities":
             return self.gateway.get_capabilities()
         if name == "list_portfolios":
@@ -210,8 +216,12 @@ class LocalToolRouter:
             return self.gateway.apply_plan_update(arguments["preview_id"], arguments["confirmation"])
         if name == "get_current_knowledge":
             return self.gateway.get_current_knowledge(max_outlook=arguments.get("max_outlook", 20))
+        if name == "get_knowledge_generation":
+            return self.gateway.get_knowledge_generation(**arguments)
         if name == "search_knowledge":
             return self.gateway.search_knowledge(arguments["query"], limit=arguments.get("limit", 20))
+        if name == "register_knowledge":
+            return self.gateway.register_knowledge(**arguments)
         if name == "preview_knowledge_update":
             return self.gateway.preview_knowledge_update(arguments["update"])
         if name == "apply_knowledge_update":

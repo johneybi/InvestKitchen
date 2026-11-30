@@ -102,6 +102,7 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
     names = {tool["name"] for tool in catalog["tools"]}
     assert names == {
         "get_capabilities",
+        "get_workflow_protocol",
         "list_portfolios",
         "list_monitors",
         "preview_monitor_update",
@@ -119,9 +120,11 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
         "preview_plan_update",
         "apply_plan_update",
         "get_current_knowledge",
+        "get_knowledge_generation",
         "search_knowledge",
         "preview_knowledge_update",
         "apply_knowledge_update",
+        "register_knowledge",
         "preview_portfolio_update",
         "apply_portfolio_update",
         "preview_account_sync",
@@ -152,7 +155,8 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
         tool["read_only"] is True
         for tool in catalog["tools"]
         if tool["name"] not in {
-            "apply_knowledge_update", "apply_portfolio_update", "apply_account_sync",
+            "apply_knowledge_update",
+            "register_knowledge", "apply_portfolio_update", "apply_account_sync",
             "apply_policy_update", "apply_opinion_weighting_update", "apply_plan_update",
             "apply_monitor_update", "apply_session_materialization",
         }
@@ -162,7 +166,7 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
 def test_tools_list_exposes_machine_readable_input_contracts() -> None:
     response = _router().handle_request({"request_id": "list-1", "method": "tools.list", "params": {}})
     assert response["ok"] is True
-    assert len(response["result"]["tools"]) == 16
+    assert len(response["result"]["tools"]) == 17
     portfolios = next(tool for tool in response["result"]["tools"] if tool["name"] == "list_portfolios")
     assert portfolios["input_schema"] == {"type": "object", "properties": {}, "additionalProperties": False}
     assert portfolios["output_contract"] == "portfolio-scope-list"

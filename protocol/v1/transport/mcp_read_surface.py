@@ -18,12 +18,14 @@ from protocol.v1.transport.stdio_rpc import LocalToolRouter, RequestError
 
 READ_TOOLS = {
     "get_capabilities": None,
+    "get_workflow_protocol": None,
     "list_portfolios": None,
     "get_portfolio_state": "portfolio.state",
     "get_account_state": "account.state",
     "get_active_plans": "plan.active",
     "get_plan_history": None,
     "get_current_knowledge": "knowledge.current",
+    "get_knowledge_generation": None,
     "search_knowledge": "knowledge.search",
     "resolve_krx_securities": None,
     "get_market_quote": "market.quote",

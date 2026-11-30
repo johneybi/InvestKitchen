@@ -20,7 +20,7 @@ from protocol.v1.runtime.portfolio_update_service import (
     PortfolioUpdateError, accept_portfolio_update, build_portfolio_update_preview, new_approval,
 )
 from protocol.v1.runtime.reference_composition import build_reference_gateway
-from protocol.v1.tests.test_mcp_write_surface import PROTOCOL, ROOT, _call, _grant, _principal, _server
+from protocol.v1.tests.test_mcp_write_surface import PROTOCOL, ROOT, _call, _grant, _principal, _request, _server
 from protocol.v1.tests.test_portfolio_checkpoint import _validate
 from protocol.v1.tests.test_portfolio_update_service import _narrow_request, _portfolio, _position, _stores, _tp
 from protocol.v1.transport.stdio_rpc import load_tool_catalog
@@ -71,6 +71,32 @@ def _seed(tmp_path, base):
 def _preview(request, stores):
     writes, checkpoints = stores
     return build_portfolio_update_preview(request, write_store=writes, checkpoint_store=checkpoints)
+
+
+def test_discovered_portfolio_schema_accepts_single_and_account_comparison(tmp_path):
+    _seed(tmp_path, _comparison_portfolio())
+    server = _existing_server(tmp_path)
+    scope = {"portfolio_id": "portfolio-alpha"}
+    original = _call(server, "get_portfolio_state", scope, request_id="before")
+    listed = server.handle_request(_request("tools/list"))["result"]["tools"]
+    schema = next(tool["inputSchema"] for tool in listed if tool["name"] == "preview_portfolio_update")
+    validator = jsonschema.Draft202012Validator(schema)
+    base = _manual_request()
+    first = {"account_id": "account-alpha", "symbol": "005930", "quantity": 12}
+    second = {"account_id": "account-alpha", "symbol": "000660", "quantity": 14}
+    single = {"update": {**base, "changes": {"position_observations": [first]}}}
+    comparison = {"update": {
+        **base,
+        "reconcile_account_id": "account-alpha",
+        "changes": {"position_observations": [first, second]},
+    }}
+    for label, request, count in (("single", single, 1), ("comparison", comparison, 2)):
+        validator.validate(request)
+        result = _call(server, "preview_portfolio_update", request, request_id=label)
+        assert result["status"] == "review_required"
+        assert result["summary"]["position_changes"] == count
+    saved = _call(server, "get_portfolio_state", scope, request_id="after")
+    assert saved["data"]["positions"] == original["data"]["positions"]
 
 
 def test_manual_observations_without_created_at_apply_through_mcp_and_persist(tmp_path, monkeypatch):
