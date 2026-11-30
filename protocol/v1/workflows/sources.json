@@ -15,8 +15,8 @@
   },
   "operating_contract": {
     "filename": "Operating_Contract.ko.md",
-    "version": "2026-11-17.2",
-    "sha256": "5aee19e7b287dc84ae6b7fcc5eb867fbd46a1309230f66fc4c3c89e6dff5428b",
+    "version": "2026-11-30.1",
+    "sha256": "d52c06aa0204687a1e366f728017268e76b97829451049601eb5c51c10c4e8d6",
     "basis": "generic adaptation; private source originals and host-specific instructions are not bundled"
   },
   "strategy_board": {

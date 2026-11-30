@@ -46,6 +46,44 @@ def test_stdio_register_readback_and_restart_retry(tmp_path):
     assert 'server_granted_knowledge_addition' in journal
 
 
+def test_stdio_attributed_registration_shares_preview_validation_and_preserves_correction_approval(tmp_path):
+    g = gateway(tmp_path)
+    server = TradeMindMCPServer(g)
+    quote = 'Synthetic alloy is conditional on a verified shipment.'
+    source = {
+        'text': f'Synthetic note\n{quote}',
+        'source_kind': 'mentor_note',
+        'speaker': 'Synthetic mentor',
+        'publisher': 'Synthetic publisher',
+        'candidates': [{
+            'quote': quote, 'subject_refs': ['synthetic alloy'], 'conditions': ['verified shipment'],
+        }],
+    }
+    registered = _call(server, 'register_knowledge', {'source_material': source}, request_id='source-register')
+    assert registered['status'] == 'applied' and registered['read_back']['matches']
+
+    fresh = gateway(tmp_path)
+    assert fresh.register_knowledge(source_material=source)['status'] == 'no_changes'
+    assert fresh.preview_knowledge_update({'source_material': source})['status'] == 'no_changes'
+    hit, = fresh.search_knowledge('synthetic alloy')['data']['results']
+    assert hit['speaker'] == source['speaker']
+    assert hit['conditions'] == ['verified shipment']
+    assert hit['evidence'][0]['source_locator'].startswith('lines 2-2, chars [')
+    assert hit['evidence'][0]['source']['document_id'] == registered['source_id']
+
+    replacement = 'Synthetic alloy now needs a delivery receipt.'
+    correction = {**source, 'text': replacement, 'candidates': [{
+        'quote': replacement, 'supersedes_claim_id': hit['claim_id'],
+    }]}
+    rejected = fresh.register_knowledge(source_material=correction)
+    assert rejected['reason'] == 'knowledge_lifecycle_change_requires_review'
+    assert rejected['next_tool'] == 'preview_knowledge_update'
+    proposed = fresh.preview_knowledge_update({'source_material': correction})
+    assert proposed['status'] == 'review_required'
+    assert proposed['candidates'][0]['prior_revision']['claim_id'] == hit['claim_id']
+    assert len(NativeKnowledgeStore(tmp_path/'native').read_journal()) == 1
+
+
 @pytest.mark.parametrize('change', ['state', 'claim', 'evidence', 'generation', 'lifecycle'])
 def test_replacements_and_state_fail_closed(tmp_path, change):
     g = gateway(tmp_path)
