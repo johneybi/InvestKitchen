@@ -10,7 +10,7 @@ from .common import PROTOCOL_VERSION, digest, public_reference, timepoint
 from .context_composer import compose_decision_context
 from .knowledge_legacy import get_current_knowledge, search_knowledge
 from .portfolio_legacy import get_portfolio_state
-from .reflection_adapter import start_reflection
+from .reflection_adapter import ReflectionQuoteReader, start_reflection
 
 
 CapabilityHandler = Callable[[dict[str, Any]], dict[str, Any]]
@@ -113,6 +113,8 @@ def build_compatibility_handlers(
         "reflection.session": lambda payload: start_reflection(
             str(payload["mode"]),
             context=payload.get("context"),
+            brief_pre=payload.get("brief_pre"),
+            read_quote=payload.get("read_quote"),
         ),
     }
     if workspace is not None:
@@ -538,13 +540,20 @@ class ReadOnlyGatewayFacade:
         mode: str,
         *,
         context_bundle: dict[str, Any] | None = None,
+        brief_pre: dict[str, Any] | None = None,
+        read_quote: ReflectionQuoteReader | None = None,
     ) -> dict[str, Any]:
         context = None
         if isinstance(context_bundle, dict):
             candidate = context_bundle.get("context", context_bundle)
             if isinstance(candidate, dict):
                 context = candidate
-        return self._invoke("reflection.session", {"mode": mode, "context": context})
+        payload = {"mode": mode, "context": context}
+        if brief_pre is not None:
+            payload["brief_pre"] = brief_pre
+            if read_quote is not None:
+                payload["read_quote"] = read_quote
+        return self._invoke("reflection.session", payload)
 
 
 def dumps_public(value: Any) -> str:

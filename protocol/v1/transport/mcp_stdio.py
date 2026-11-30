@@ -280,7 +280,8 @@ class TradeMindMCPServer:
         arguments = params.get("arguments", {})
         if not isinstance(name, str) or not name:
             raise MCPError(-32602, "tools/call requires a tool name")
-        if name not in self._runtime_usable_tools(request_meta):
+        usable_tools = self._runtime_usable_tools(request_meta)
+        if name not in usable_tools:
             raise MCPError(-32602, "Unknown or unavailable tool")
         if self.tool_authorizer is not None and not self.tool_authorizer(name, dict(arguments), dict(request_meta)):
             # Do not distinguish policy-denied from non-visible tools at this
@@ -288,7 +289,20 @@ class TradeMindMCPServer:
             # not in the model-facing MCP protocol error.
             raise MCPError(-32602, "Unknown or unavailable tool")
         try:
-            value = self.router.call_tool(name, arguments)
+            if name == "start_reflection":
+                def read_quote(symbol: str) -> dict[str, Any] | None:
+                    quote_arguments = {"symbols": [symbol]}
+                    if "get_market_quote" not in usable_tools:
+                        return None
+                    if self.tool_authorizer is not None and not self.tool_authorizer(
+                        "get_market_quote", quote_arguments, dict(request_meta),
+                    ):
+                        return None
+                    return self.router.call_tool("get_market_quote", quote_arguments)
+
+                value = self.router.call_reflection(arguments, read_quote=read_quote)
+            else:
+                value = self.router.call_tool(name, arguments)
         except RequestError as exc:
             return {
                 "resultType": "complete",

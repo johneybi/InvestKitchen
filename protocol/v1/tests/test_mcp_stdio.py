@@ -184,6 +184,119 @@ def test_mcp_tool_call_returns_structured_and_text_content() -> None:
     assert json.loads(result["content"][0]["text"]) == structured
 
 
+def _call_read_tool(server: TradeMindMCPServer, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    response = server.handle_request(_request("tools/call", {"name": name, "arguments": arguments}))
+    assert response is not None
+    assert response["result"]["isError"] is False
+    return response["result"]["structuredContent"]
+
+
+def test_mcp_brief_preopen_uses_existing_condition_without_claiming_a_signal() -> None:
+    server = _server(with_market=False)
+    condition = "첫 30분 거래대금이 기준을 넘으면 다시 본다"
+    result = _call_read_tool(server, "start_reflection", {
+        "mode": "pre",
+        "context_bundle": {"context": {"context_id": "context:fixture", "portfolio": {"private": "fixture-only"}}},
+        "brief_pre": {"scenario": "preopen", "original_waiting_condition": condition},
+    })
+    session = result["data"]
+    assert session["context_ref"] == "context:fixture"
+    assert "fixture-only" not in json.dumps(session)
+    assert session["brief_pre"]["original_waiting_condition"] == condition
+    assert session["brief_pre"]["signal_status"] == "unverified"
+    assert session["brief_pre"]["signal_observation"] is None
+    assert session["record_draft"]["waiting_conditions"] == []
+    assert [step["step_id"] for step in session["steps"]] == ["wait"]
+    assert "?" not in session["steps"][0]["prompt"]
+
+
+def test_mcp_brief_before_action_asks_once_and_returns_the_users_condition() -> None:
+    server = _server(with_market=False)
+    arguments = {"mode": "pre", "brief_pre": {
+        "scenario": "before_action",
+        "considered_action": "합성 종목 A 진입",
+        "original_waiting_condition": "합성 종목 A 종가 돌파",
+    }}
+    session = _call_read_tool(server, "start_reflection", arguments)["data"]
+    assert session["record_draft"]["considered_action"] == "합성 종목 A 진입"
+    assert len(session["steps"]) == 1
+    prompt = session["steps"][0]["prompt"]
+    assert "서두르게 된 계기" in prompt and "원래 기다리던 신호" in prompt and prompt.count("?") == 1
+
+    condition = "오늘 종가를 확인하고 다시 검토"
+    arguments["brief_pre"].update(trigger_reason="장중 가격 급등", selected_waiting_condition=condition)
+    session = _call_read_tool(server, "start_reflection", arguments)["data"]
+    assert session["brief_pre"]["trigger_reason"] == "장중 가격 급등"
+    assert session["brief_pre"]["signal_status"] == "unverified"
+    assert session["record_draft"]["waiting_conditions"] == [condition]
+    assert [step["step_id"] for step in session["steps"]] == ["recap"]
+    assert "?" not in session["steps"][0]["prompt"]
+
+    # A fresh call without conversation input cannot recover the selected condition.
+    fresh = _call_read_tool(server, "start_reflection", {"mode": "pre", "brief_pre": {"scenario": "preopen"}})["data"]
+    assert fresh["brief_pre"]["original_waiting_condition"] is None
+    assert fresh["record_draft"]["waiting_conditions"] == []
+
+
+def test_mcp_brief_pre_does_not_accept_caller_observations_as_evidence() -> None:
+    server = _server(with_market=False)
+    original = "합성 종목 A 종가 돌파"
+    brief_pre = {
+        "scenario": "before_action",
+        "trigger_reason": "장중 가격 급등",
+        "original_waiting_condition": original,
+    }
+    for status in ("confirmed", "not_met"):
+        brief_pre["signal_observation"] = {
+            "condition": original,
+            "status": status,
+            "source_ref": "edition:fixture-close",
+            "observed_at": "2026-09-15T15:30:00+09:00",
+        }
+        session = _call_read_tool(server, "start_reflection", {"mode": "pre", "brief_pre": brief_pre})["data"]
+        assert session["brief_pre"]["signal_status"] == "unverified"
+        assert session["brief_pre"]["signal_observation"] is None
+        assert "계기" not in session["steps"][0]["prompt"]
+
+
+def test_mcp_quote_only_and_skipping_pre_keep_the_normal_quote_route() -> None:
+    server = _server()
+    reflection_calls = []
+    start = server.gateway.handlers["reflection.session"]
+
+    def track_reflection(payload: dict[str, Any]) -> dict[str, Any]:
+        reflection_calls.append(payload)
+        return start(payload)
+
+    server.gateway.handlers["reflection.session"] = track_reflection
+    quote_arguments = {"symbols": ["005930"]}
+    quote = _call_read_tool(server, "get_market_quote", quote_arguments)
+    assert quote["data"]["quotes"]["005930"]["price"] == 250000
+    assert reflection_calls == []
+
+    _call_read_tool(server, "start_reflection", {"mode": "pre", "brief_pre": {"scenario": "before_action"}})
+    skipped = _call_read_tool(server, "get_market_quote", quote_arguments)
+    assert skipped == quote
+    assert len(reflection_calls) == 1
+
+
+def test_mcp_brief_pre_is_optional_and_only_accepts_pre_mode() -> None:
+    server = _server(with_market=False)
+    for mode, expected in (
+        ("pre", ["situation", "emotion", "assumption", "counterevidence", "wait", "conclusion"]),
+        ("post", ["action", "emotion", "assumption", "process", "next"]),
+    ):
+        session = _call_read_tool(server, "start_reflection", {"mode": mode})["data"]
+        assert [step["step_id"] for step in session["steps"]] == expected
+        assert "brief_pre" not in session
+
+    response = server.handle_request(_request("tools/call", {
+        "name": "start_reflection", "arguments": {"mode": "post", "brief_pre": {"scenario": "preopen"}},
+    }))
+    assert response is not None and response["result"]["isError"] is True
+    assert response["result"]["content"][0]["text"] == "brief_pre requires pre mode"
+
+
 def test_mcp_tool_input_error_is_visible_to_model_not_protocol_failure() -> None:
     response = _server().handle_request(
         _request("tools/call", {"name": "get_portfolio_state", "arguments": {}})
@@ -277,18 +390,31 @@ def test_mcp_stdio_wire_is_newline_delimited_json_rpc_only() -> None:
 
 
 def test_mcp_stdio_actual_process_smoke() -> None:
-    request = _request("server/discover", request_id="subprocess-discover")
+    condition = "005930 현재가 >= 81000 KRW"
+    requests = [
+        _request("server/discover", request_id="subprocess-discover"),
+        _request("tools/call", {
+            "name": "start_reflection",
+            "arguments": {"mode": "pre", "brief_pre": {
+                "scenario": "preopen", "original_waiting_condition": condition, "verify_current_quote": True,
+                "signal_observation": {"status": "confirmed"},
+            }},
+        }, request_id="subprocess-reflection"),
+    ]
     completed = subprocess.run(
         [sys.executable, str(PROTOCOL / "transport" / "mcp_stdio.py")],
         cwd=ROOT,
-        input=json.dumps(request) + "\n",
-        text=True,
+        input="\n".join(json.dumps(request) for request in requests) + "\n",
+        encoding="utf-8",
         capture_output=True,
         check=True,
     )
     assert completed.stderr == ""
-    lines = completed.stdout.splitlines()
-    assert len(lines) == 1
-    response = json.loads(lines[0])
-    assert response["id"] == "subprocess-discover"
-    assert response["result"]["supportedVersions"] == ["2026-07-28"]
+    discover, reflection = (json.loads(line) for line in completed.stdout.splitlines())
+    assert discover["id"] == "subprocess-discover"
+    assert discover["result"]["supportedVersions"] == ["2026-07-28"]
+    assert reflection["id"] == "subprocess-reflection"
+    assert reflection["result"]["isError"] is False
+    session = reflection["result"]["structuredContent"]["data"]
+    assert session["brief_pre"]["original_waiting_condition"] == condition
+    assert session["brief_pre"]["signal_status"] == "unverified"

@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade  # noqa: E402
+from protocol.v1.adapters.reflection_adapter import ReflectionQuoteReader  # noqa: E402
 
 
 CATALOG_PATH = Path(__file__).with_name("tool_catalog.json")
@@ -167,6 +168,8 @@ class LocalToolRouter:
             raise RequestError("tool_not_found", "Unknown TradeMind tool")
         if not isinstance(arguments, dict):
             raise RequestError("invalid_arguments", "Tool arguments must be an object")
+        if name == "start_reflection":
+            return self.call_reflection(arguments)
         _validate_schema(arguments, tool["input_schema"])
 
         if name == "get_workflow_protocol":
@@ -269,12 +272,19 @@ class LocalToolRouter:
                 account_id=arguments.get("account_id"),
                 limit=arguments.get("limit", 100),
             )
-        if name == "start_reflection":
-            return self.gateway.start_reflection(
-                arguments["mode"],
-                context_bundle=arguments.get("context_bundle"),
-            )
         raise RequestError("tool_not_found", "Unknown TradeMind tool")
+
+    def call_reflection(
+        self, arguments: dict[str, Any], *, read_quote: ReflectionQuoteReader | None = None,
+    ) -> dict[str, Any]:
+        _validate_schema(arguments, self.tools["start_reflection"]["input_schema"])
+        brief_pre = arguments.get("brief_pre")
+        if brief_pre is not None and arguments["mode"] != "pre":
+            raise RequestError("invalid_arguments", "brief_pre requires pre mode")
+        return self.gateway.start_reflection(
+            arguments["mode"], context_bundle=arguments.get("context_bundle"),
+            brief_pre=brief_pre, read_quote=read_quote,
+        )
 
     def handle_request(self, request: Any) -> dict[str, Any]:
         request_id: Any = None

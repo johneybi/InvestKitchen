@@ -288,6 +288,26 @@ def test_reflection_session_can_link_optional_context_without_copying_it() -> No
     assert "sensitive" not in json.dumps(result["data"], ensure_ascii=False)
 
 
+def test_brief_pre_session_validates_with_and_without_a_signal_observation(monkeypatch) -> None:
+    brief_pre = {
+        "scenario": "preopen",
+        "original_waiting_condition": "005930 현재가 >= 81000 KRW",
+        "verify_current_quote": True,
+    }
+    result = start_reflection("pre", brief_pre=brief_pre)
+    _validate(result, "capability-result.schema.json")
+    _validate(result["data"], "reflection.schema.json")
+
+    stamp = "2026-09-15T15:00:00+09:00"
+    monkeypatch.setattr("protocol.v1.adapters.reflection_adapter.timepoint", lambda: timepoint(stamp))
+    quote = adapt_market_result({"quotes": {"005930": {
+        "symbol": "005930", "currency": "KRW", "timestamp": stamp, "lastPrice": "81000",
+    }}}, capability="market.quote", source_mode="fixture")
+    verified = start_reflection("pre", started_at=timepoint(stamp), brief_pre=brief_pre, read_quote=lambda _: quote)
+    assert verified["data"]["brief_pre"]["signal_status"] == "confirmed"
+    _validate(verified["data"], "reflection.schema.json")
+
+
 def test_instance_capability_projection_has_no_supported_but_unready_capability() -> None:
     for fixture_name in ("reflection-only.instance.json", "full-reference.instance.json"):
         manifest = _load(PROTOCOL / "fixtures" / fixture_name)
