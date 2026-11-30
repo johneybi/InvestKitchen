@@ -17,6 +17,8 @@ from starlette.testclient import TestClient
 from protocol.v1.runtime.native_knowledge_store import NativeKnowledgeStore
 from protocol.v1.runtime.native_write_store import NativeWriteStore
 from protocol.v1.tests.test_advisory_plan_update import ROOT
+from protocol.v1.tests.test_gemini_market_edition_http import SCOPE, STREAM, _data, _publish
+from protocol.v1.tests.test_market_edition_ingest import edition, store
 from protocol.v1.tests.test_mcp_confirmed_writes import _browser_form
 from protocol.v1.tests.test_mcp_http import HEADERS, _config, _jwks, _jwt, _post, signing_key
 from protocol.v1.tests.test_personal_data_migration import _synthetic_bundle, _write_json
@@ -95,11 +97,14 @@ def _apply(command, preview):
 
 
 @pytest.fixture
-def approval_app(tunnel_config, tmp_path, monkeypatch, signing_key):
+def approval_app(tunnel_config, tmp_path, monkeypatch, signing_key, store, edition):
     config, _, personal, state = tunnel_config
     resource_raw = _config().model_dump()
     resource_raw["grants"] = [resource_raw["grants"][0]]
-    resource_raw["grants"][0]["permissions"] = [*resource_raw["grants"][0]["permissions"], "plan.read"]
+    read_grant = resource_raw["grants"][0]
+    read_grant["permissions"] = (*read_grant["permissions"], "plan.read", "market_edition.read")
+    read_grant["market_edition_scope_id"] = SCOPE
+    _publish(store, edition)
     oauth = tmp_path / "oauth.json"
     _write_json(oauth, resource_raw)
     jwks = tmp_path / "jwks.json"
@@ -117,7 +122,7 @@ def approval_app(tunnel_config, tmp_path, monkeypatch, signing_key):
             "--personal-data-root", str(personal), "--native-store-root", str(native),
             "--advisory-plan-root", str(tmp_path / "plans"), "--write-config", str(write_config),
             "--approval-store-root", str(tmp_path / "http-approvals"), "--write-input-format", "json-string",
-            "--tunnel-draft-config", str(config),
+            "--market-edition-database", str(store.database), "--tunnel-draft-config", str(config),
             "--tunnel-draft-review-root", str(state / "strategy-draft-reviews")]
     apps = []
     monkeypatch.setattr(mcp_http.uvicorn, "run", lambda app, **_: apps.append(app))
@@ -129,13 +134,14 @@ def approval_app(tunnel_config, tmp_path, monkeypatch, signing_key):
         yield client, headers
 
 
-def test_tunnel_browser_approval_and_fresh_stdio_session(tmp_path, tunnel_config, approval_app):
+def test_tunnel_browser_approval_and_fresh_stdio_session(tmp_path, tunnel_config, approval_app, edition):
     config, _, personal, state = tunnel_config
     command = _mcp_command(_capture_entrypoint(tmp_path, config, personal, state, "enabled"))
     client, auth = approval_app
     http_tools = _post(client, "tools/list", headers=auth).json()["result"]["tools"]
     assert {"get_active_plans", "preview_plan_update", "apply_plan_update"} <= {row["name"] for row in http_tools}
     assert TUNNEL_TOOLS.isdisjoint(row["name"] for row in http_tools)
+    assert _data(client, auth, "get_market_edition", STREAM)["edition_id"] == edition["edition_id"]
     tools = _mcp(command, "tools/list")["result"]["tools"]
     assert TUNNEL_TOOLS <= {row["name"] for row in tools}
     assert "preview_plan_update" not in {row["name"] for row in tools}

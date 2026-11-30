@@ -1,0 +1,12 @@
+# Optional read-only mount for the Gemini HTTP runtime in compose.trial.yml.
+services:
+  runtime:
+    environment:
+      INVESTKITCHEN_MARKET_EDITION_READ: enabled
+    volumes:
+      - type: bind
+        source: ${INVESTKITCHEN_MARKET_EDITION_STATE_HOST:?set the existing dedicated market edition state directory}
+        target: /var/lib/investkitchen/market-edition
+        read_only: true
+        bind:
+          create_host_path: false

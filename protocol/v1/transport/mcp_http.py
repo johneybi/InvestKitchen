@@ -29,6 +29,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from protocol.v1.runtime.market_edition_reader import MarketEditionReader
 from protocol.v1.runtime.reference_composition import build_reference_gateway
 from protocol.v1.runtime.strategy_draft import ACTION as SAVE_DRAFT, StrategyDraftService, StrategyDraftStore
 from protocol.v1.security.oauth_resource import JWTTokenVerifier, load_oauth_resource
@@ -112,12 +113,14 @@ class DiagnosticTokenVerifier:
 
 def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWriteSurface | None = None,
                     strategy_drafts: StrategyDraftStore | None = None,
+                    market_edition_database: Path | None = None,
                     diagnostics: TransportDiagnostics | None = None, write_input_format: str = "object"):
     if write_input_format not in {"object", "json-string"} or (write_input_format == "json-string" and writes is None):
         raise ValueError("Invalid HTTP write input format")
     if writes is not None and writes.resource != verifier.config:
         raise ValueError("Read and write OAuth resource bindings must match")
-    surface = RemoteReadSurface(gateway, verifier.config, strategy_drafts=strategy_drafts)
+    surface = RemoteReadSurface(gateway, verifier.config, strategy_drafts=strategy_drafts,
+                                market_edition_database=market_edition_database)
 
     async def list_tools(ctx, params):
         if params is not None and params.cursor:
@@ -291,6 +294,8 @@ def main() -> int:
                         help="Private strategy draft directory for grant-scoped HTTP reads and browser-approved saves")
     parser.add_argument("--tunnel-draft-config", type=Path, help="Private operator/account bindings from the stdio tunnel")
     parser.add_argument("--tunnel-draft-review-root", type=Path, help="Shared private tunnel review directory for browser approvals")
+    parser.add_argument("--market-edition-database", type=Path,
+                        help="Existing market edition SQLite database for OAuth grant-scoped read-only queries")
     parser.add_argument("--plan-verification-root", type=Path)
     parser.add_argument("--plan-verification-id", help="Optional verification: namespace backed by a separate synthetic Plan store")
     parser.add_argument("--historical-decision-root", type=Path)
@@ -311,6 +316,10 @@ def main() -> int:
     try:
         if not 1 <= args.port <= 65535:
             raise ValueError("Invalid port")
+        market_edition_database = args.market_edition_database
+        if (args.check_config and market_edition_database is not None
+                and not MarketEditionReader(market_edition_database, scope_id="preflight").schema_readable()):
+            raise ValueError("Market edition database unavailable")
         verifier = load_oauth_resource(args.oauth_config, args.public_jwks, args.token_introspection_config)
         runtime_args = dict(
             runtime_root=args.runtime_root, manifest=args.manifest,
@@ -349,7 +358,7 @@ def main() -> int:
                 args.historical_decision_root, args.historical_transaction_root, args.portfolio_checkpoint_root,
                 args.account_observation_root, args.account_observation_policy_file, args.account_observation_key_file,
                 args.account_binding_file, args.market_secret_file, args.toss_account_secret_file, args.nhplug_account_secret_file,
-                args.write_config, args.approval_store_root, args.token_introspection_config,
+                args.write_config, args.approval_store_root, args.token_introspection_config, market_edition_database,
             ) if path is not None)
             if any(path == strategy_drafts.root or path.is_relative_to(strategy_drafts.root)
                    or strategy_drafts.root.is_relative_to(path) for path in map(Path.resolve, protected)):
@@ -373,7 +382,7 @@ def main() -> int:
                           args.account_binding_file, args.market_secret_file, args.toss_account_secret_file,
                           args.nhplug_account_secret_file, args.approval_store_root, args.strategy_draft_root,
                           args.oauth_config, args.public_jwks, args.token_introspection_config,
-                          args.write_config, args.tunnel_draft_config):
+                          args.write_config, args.tunnel_draft_config, market_edition_database):
                 if value is not None:
                     path = value.resolve()
                     if path.is_relative_to(review_root) or review_root.is_relative_to(path):
@@ -443,11 +452,13 @@ def main() -> int:
                 args.historical_transaction_root, args.portfolio_checkpoint_root,
                 args.write_config, args.approval_store_root, args.strategy_draft_root,
                 args.tunnel_draft_config, args.tunnel_draft_review_root, args.token_introspection_config,
+                market_edition_database,
             ) if path is not None)
             diagnostics = private_transport_diagnostics(args.transport_diagnostics_root, protected,
                 set(READ_TOOLS) | UPDATE_TOOLS | APPLY_TOOLS.keys() | {WRITE_CONTRACT_TOOL})
         app = create_http_app(gateway, verifier, writes=writes, strategy_drafts=strategy_drafts,
-                              diagnostics=diagnostics, write_input_format=args.write_input_format)
+                              market_edition_database=market_edition_database, diagnostics=diagnostics,
+                              write_input_format=args.write_input_format)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         sys.stderr.write("InvestKitchen HTTP MCP configuration error\n")
         return 2

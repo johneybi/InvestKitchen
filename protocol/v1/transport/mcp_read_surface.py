@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator, ValidationError
 from mcp.server.auth.provider import AccessToken
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade
+from protocol.v1.runtime.market_edition_reader import EDITION_TOOLS, MarketEditionReader
 from protocol.v1.runtime.strategy_draft import READ_PERMISSION, StrategyDraftStore
 from protocol.v1.security.oauth_resource import OAuthResourceConfig, READ_SCOPE, ReadGrant, StrategyDraftAccountScope
 from protocol.v1.transport.stdio_rpc import LocalToolRouter, RequestError
@@ -19,6 +20,7 @@ from protocol.v1.transport.strategy_draft_tools import DRAFT_TOOLS, READ_DRAFT
 
 
 READ_TOOLS = {
+    **dict.fromkeys(EDITION_TOOLS),
     "get_capabilities": None,
     "get_workflow_protocol": None,
     "list_portfolios": None,
@@ -83,10 +85,12 @@ def _context_input(capability: str, payload: dict[str, Any], request: dict[str, 
 
 class RemoteReadSurface:
     def __init__(self, gateway: ReadOnlyGatewayFacade, config: OAuthResourceConfig, *,
-                 strategy_drafts: StrategyDraftStore | None = None) -> None:
+                 strategy_drafts: StrategyDraftStore | None = None,
+                 market_edition_database: Path | None = None) -> None:
         self.gateway = gateway
         self.config = config
         self.strategy_drafts = strategy_drafts
+        self.market_edition_database = market_edition_database.resolve() if market_edition_database is not None else None
         self.router = LocalToolRouter(gateway)
         for grant in config.grants:
             if not set(grant.portfolio_scope).issubset(gateway.portfolio_ids):
@@ -130,6 +134,9 @@ class RemoteReadSurface:
         capabilities = {row["capability"]: row["client_usable"]
                         for row in self.gateway.get_capabilities()["capabilities"]}
         available = self.router.available_tool_names()
+        # Keep discovery stable during storage failures. The reader reports them on calls.
+        if grant.market_edition_scope_id is not None and self.market_edition_database is not None:
+            available.update(EDITION_TOOLS)
         names = {name for name, capability in READ_TOOLS.items()
                  if name in available
                  and self.router.tools[name].get("read_only") is True
@@ -167,6 +174,12 @@ class RemoteReadSurface:
             if account not in grant.strategy_draft_account_scope:
                 raise ReadSurfaceError("Requested account is not authorized")
             return self.strategy_drafts.read(grant.subject, **arguments)
+        if name in EDITION_TOOLS:
+            reader = MarketEditionReader(self.market_edition_database, scope_id=grant.market_edition_scope_id)
+            try:
+                return getattr(reader, name)(**arguments)
+            except ValueError:
+                raise ReadSurfaceError("Invalid tool arguments") from None
         if name in {"get_portfolio_state", "get_account_state", "get_active_plans", "get_plan_history"}:
             self._check_portfolio(grant, arguments["portfolio_id"])
         elif name == "build_decision_context":

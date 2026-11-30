@@ -2,6 +2,18 @@
 
 Optional advisory Plan create/replace/close uses the existing independent browser approval profile. See [native Plan lifecycle](../../docs/native-plan-lifecycle.md). Deployment and actual client verification remain separate.
 
+Preopen edition reads use the optional [market edition overlay](compose.market-edition.yml).
+Set `INVESTKITCHEN_MARKET_EDITION_STATE_HOST` to the existing receiver DB directory. Add
+`market_edition.read` and one `market_edition_scope_id` to the private OAuth read grant for the
+approved subject and client. Run the same runtime command with `INVESTKITCHEN_PREFLIGHT_ONLY=1`
+to check the mount and database before changing OAuth or client configuration.
+Keep the current identity, routes, and other grants in the deployment baseline.
+
+For a native HTTP service, pass `--market-edition-database` with the existing
+receiver's `editions.sqlite` path to `protocol.v1.transport.mcp_http` and use
+the same OAuth grant. Check that the service user can read the database but
+cannot write to the database or its directory. Use `--check-config` with the
+existing service options to check the candidate before the service cutover.
 
 See the [Korean runbook](README.ko.md) for complete commands and the
 [client guide](../../docs/gemini-client-usage.md) for the read-only contract.
