@@ -54,13 +54,22 @@ def test_explicit_publication_date_does_not_become_session_date():
     assert 'effective_at' not in v['claims'][0]
 
 
-def test_stdio_advertises_only_content_fields_and_accepts_natural_note(tmp_path):
+def test_stdio_advertises_note_and_attributed_content_profiles(tmp_path):
+    from jsonschema import Draft202012Validator
     from protocol.v1.transport.mcp_stdio import TradeMindMCPServer, _public_tool
     from protocol.v1.tests.test_mcp_write_surface import _call
     from protocol.v1.transport.stdio_rpc import LocalToolRouter
     g=gateway(tmp_path)
     tool=_public_tool(LocalToolRouter(g).tools['register_knowledge'])
-    assert set(tool['inputSchema']['required'])=={'title','source_text','statements'}
-    assert 'update' not in tool['inputSchema']['properties']
+    schema = tool["inputSchema"]
+    validator = Draft202012Validator(schema)
+    source = {"source_material": {"text": "Synthetic attributable source"}}
+    assert validator.is_valid(NOTE)
+    assert validator.is_valid(source)
+    assert not validator.is_valid({**NOTE, **source})
+    assert not validator.is_valid({"source_material": {"text": "Synthetic correction", "candidates": [
+        {"quote": "Synthetic correction", "supersedes_claim_id": "claim:prior"},
+    ]}})
+    assert "update" not in schema["properties"]
     result=_call(TradeMindMCPServer(g),'register_knowledge',NOTE,request_id='note')
     assert result['status']=='applied'
