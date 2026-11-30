@@ -31,6 +31,9 @@ match args:
         sys.exit(0 if image in state["images"] else 1)
     case ["run", *rest] if "--version" in rest:
         print("0.0.14")
+    case ["run", *rest] if any("MarketEditionAccess" in argument for argument in rest):
+        assert "--read-only" in rest and rest[rest.index("--network") + 1] == "none"
+        assert all(rest[index + 1].endswith(":ro") for index, value in enumerate(rest) if value == "-v")
     case ["run", *rest] if "preflight" in rest:
         print(json.dumps({"ok": not (root / "fail-core-preflight").exists(), "tools": [
             "get_capabilities", "get_portfolio_state", "get_open_items", "get_current_policy",

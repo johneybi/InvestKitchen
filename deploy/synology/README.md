@@ -161,10 +161,14 @@ and `permissions` to `["market_edition.read"]`. Keep the grant on the NAS. Repla
 remove it to revoke the tools. Core mounts both directories read-only and the installer checks them
 under the runtime UID before cutover. The existing receiver continues to own database writes and recovery.
 
-Before changing these settings for an adopted Core, verify that the running baseline ignores the new
-settings and that its effective Compose configuration still matches its archived configuration. Retain
-that verified baseline and its own environment for rollback. Run the candidate preflight with the
-intended settings and apply the existing Core cutover procedure.
+For an adopted Core, use the verified controller from this release and select the approved Core
+run explicitly with `deploy-release.py CONFIG poll --run-id RUN_ID --allow-core-edition-env`.
+This allows only the three listed settings to be added. The controller checks that the retained
+Compose configuration renders identically and that the candidate uses both intended read-only
+bind mounts. The original environment stays with the retained release for rollback. If cutover
+fails and the baseline is restored, use `retry --allow-core-edition-env` after addressing the failure.
+Before releasing a different candidate after rollback, restore the operator environment to match
+the running release. Regular deployments continue to require matching configured environments.
 
 ## Codex MCP client
 
