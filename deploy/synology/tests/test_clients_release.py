@@ -36,6 +36,43 @@ def test_gemini_scope_extends_existing_identity_only():
         CONTROLLER["oauth_with_edition"](oauth, writes, {"scope_id": "other"})
 
 
+def test_gemini_probe_token_passes_read_surface_authentication(monkeypatch):
+    from protocol.v1 import transport
+    from protocol.v1.security.oauth_resource import READ_SCOPE
+    from protocol.v1.transport.mcp_read_surface import RemoteReadSurface
+
+    identity = SimpleNamespace(subject="subject", client_id="client")
+    config = SimpleNamespace(
+        grants=(identity,), resource_url="https://example.test/mcp", required_scopes=[READ_SCOPE],
+        grant_for=lambda subject, client_id: identity if (subject, client_id) == ("subject", "client") else None,
+    )
+
+    class Surface:
+        grant = RemoteReadSurface.grant
+
+        def __init__(self, gateway, config, **kwargs):
+            self.config = config
+
+        def list_tools(self, token):
+            assert self.grant(token) is identity
+            return [{"name": name} for name in CONTROLLER["TOOLS"]]
+
+        def call_tool(self, token, name, arguments):
+            assert self.grant(token) is identity
+            return {"status": "ok", "edition_id": "edition", "candidate_id": "candidate"}
+
+    def main():
+        http.create_http_app(None, SimpleNamespace(config=config), market_edition_database="database")
+        return 0
+
+    http = SimpleNamespace(RemoteReadSurface=Surface, main=main)
+    monkeypatch.setattr(transport, "mcp_http", http, raising=False)
+    monkeypatch.setattr(sys, "argv", ["probe", '["2026-11-20","edition","candidate"]'])
+    with pytest.raises(SystemExit) as result:
+        exec(CONTROLLER["HTTP_READ"], {})
+    assert result.value.code == 0
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="archive extraction uses POSIX file permissions")
 @pytest.mark.parametrize("member", ("../escape", "/protocol/escape", "protocol/v1/fixtures/generated/secret"))
 def test_source_extraction_rejects_unsafe_release_member(tmp_path, member):

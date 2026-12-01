@@ -35,6 +35,7 @@ CODEX_TOOL_FLAGS = {
     },
 }
 META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+HTTP_PROBE_TIMEOUT = 120
 
 
 def atomic(path, data, mode=0o600, uid=0, gid=0):
@@ -98,7 +99,10 @@ def extract(archive, destination, sha):
 
 
 def checked(argv, code, *, timeout=60, **kwargs):
-    result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise ReleaseError(code + "_timeout") from None
     require(result.returncode == 0, code)
     return result.stdout
 
@@ -153,7 +157,7 @@ with sqlite3.connect(db.as_uri()+"?mode=ro",uri=True,timeout=10) as conn:
 
 
 HTTP_READ = """
-import json,sys
+import json,sys,time
 from mcp.server.auth.provider import AccessToken
 from protocol.v1.transport import mcp_http
 
@@ -161,7 +165,8 @@ day,edition,candidate = json.loads(sys.argv[1])
 def check(gateway, verifier, **opts):
     grant, = verifier.config.grants
     token = AccessToken(token="local-release-check", subject=grant.subject, client_id=grant.client_id,
-                        scopes=list(verifier.config.required_scopes), resource=verifier.config.resource_url)
+                        scopes=list(verifier.config.required_scopes), resource=verifier.config.resource_url,
+                        expires_at=int(time.time()) + 120)
     surface = mcp_http.RemoteReadSurface(gateway, verifier.config,
         strategy_drafts=opts.get("strategy_drafts"),market_edition_database=opts["market_edition_database"])
     names = {entry["name"] for entry in surface.list_tools(token)}
@@ -388,13 +393,16 @@ class Deployment:
             else:
                 opts += [flag, str(value)]
         probe = [args[0], "-P", "-B", "-c", HTTP_READ, json.dumps(selection), *opts]
-        require("preflight: PASS" in self.as_operator(probe, "gemini_scoped_edition_query_failed",
-                                                       cwd=cwd, env={"PYTHONPATH": str(release)}),
-                "gemini_scoped_edition_query_unconfirmed")
+        self.verify_gemini_read(probe, cwd, release)
         command = [self.env, "PYTHONPATH=" + str(release), *args[:5], *opts]
         dropin = ("[Service]\nExecStart=\nExecStart=" + " ".join(map(unit_quote, command)) + "\n").encode("utf-8")
         return (before, info, origin, baseline_runtime, dropin, candidate, existing_tools, selection,
                 oauth_path, db, probe, cwd)
+
+    def verify_gemini_read(self, probe, cwd, release):
+        result = self.as_operator(probe, "gemini_scoped_edition_query_failed", cwd=cwd,
+                                  env={"PYTHONPATH": str(release)}, timeout=HTTP_PROBE_TIMEOUT)
+        require("preflight: PASS" in result, "gemini_scoped_edition_query_unconfirmed")
 
     def apply(self, run_id):
         state = self.status()
@@ -454,9 +462,7 @@ class Deployment:
                 live, _ = self.gemini()
                 require(option(live, "--oauth-config") == str(oauth)
                         and option(live, "--market-edition-database") == str(db), "gemini_live_binding_mismatch")
-                require("preflight: PASS" in self.as_operator(probe, "gemini_scoped_edition_query_failed",
-                                                               cwd=cwd, env={"PYTHONPATH": str(release)}),
-                        "gemini_scoped_edition_query_unconfirmed")
+                self.verify_gemini_read(probe, cwd, release)
                 require(self.wrapper.read_bytes() == before, "codex_host_wrapper_changed")
                 atomic(self.wrapper, candidate, mode=stat.S_IMODE(info.st_mode), uid=info.st_uid, gid=info.st_gid)
                 require(tools | TOOLS <= self.codex(self.wrapper, selection), "codex_live_tool_parity_failed")
