@@ -1,6 +1,6 @@
 """Shared Synology release artifact format. Uses only the Python standard library."""
 
-from hashlib import file_digest
+from hashlib import sha256
 import re
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -26,8 +26,11 @@ def require(condition, message):
 
 
 def digest(path):
+    checksum = sha256()
     with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            checksum.update(block)
+    return checksum.hexdigest()
 
 
 def image_ref(target, source, run_id):

@@ -1,11 +1,15 @@
 """Exercise the actual release CLI using synthetic GitHub data and a Docker CLI double."""
 
+import errno
+from hashlib import sha256
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
@@ -25,6 +29,40 @@ BASE = "1" * 40
 NEXT = "2" * 40
 CONTROLLER = "3" * 40
 FINAL = "4" * 40
+
+
+def test_release_digest_matches_sha256_across_chunks(tmp_path):
+    payload = b"a" * (1 << 20) + b"b" * (1 << 20) + b"last chunk"
+    archive = tmp_path / "archive"
+    archive.write_bytes(payload)
+    assert digest(archive) == sha256(payload).hexdigest()
+
+
+@pytest.mark.parametrize("filesystem_error", [errno.ENOTSUP, errno.EACCES])
+def test_public_status_xattr_errors_require_independent_dsm_check(monkeypatch, filesystem_error):
+    def get_attributes(fd):
+        raise OSError(filesystem_error, "xattr unavailable")
+
+    monkeypatch.setattr(cli.os, "listxattr", get_attributes)
+    with pytest.raises(OSError, match="xattr unavailable"):
+        cli.check_status_acl(0, Path("/"), False)
+    calls = []
+
+    def dsm_acl(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(stdout="(synoacltool.c, 596)It's Linux mode\n")
+
+    monkeypatch.setattr(cli.subprocess, "run", dsm_acl)
+    if filesystem_error == errno.ENOTSUP:
+        cli.check_status_acl(0, Path("/"), True)
+        assert calls == [["/usr/syno/bin/synoacltool", "-get", "/"]]
+        monkeypatch.setattr(cli.subprocess, "run", lambda *args, **kw: SimpleNamespace(stdout="unknown"))
+        with pytest.raises(cli.ReleaseError, match="DSM paths"):
+            cli.check_status_acl(0, Path("/"), True)
+    else:
+        with pytest.raises(OSError, match="xattr unavailable"):
+            cli.check_status_acl(0, Path("/"), True)
+        assert not calls
 
 
 class Actions:
@@ -149,6 +187,33 @@ def config_at(root, target):
     return config
 
 
+def set_status_file(config, path):
+    settings = json.loads(config.read_text())
+    settings["status_file"] = str(path)
+    config.write_text(json.dumps(settings))
+
+
+@pytest.fixture
+def status_file(tmp_path, monkeypatch):
+    # pytest places files under /tmp. Exempt only the actual test harness
+    # ancestors so paths introduced by each test use the production checks.
+    ancestors = {(info.st_dev, info.st_ino) for info in (path.stat() for path in tmp_path.parents)}
+    check = cli.check_status_directory
+    uid = os.getuid()
+    monkeypatch.setattr(cli, "trusted_status_owner", lambda info: info.st_uid == uid)
+    monkeypatch.setattr(cli, "check_status_directory", lambda info:
+                        None if (info.st_dev, info.st_ino) in ancestors else check(info))
+    directory = tmp_path.with_name(f"{tmp_path.name}-public")
+    directory.mkdir(mode=0o755)
+    return directory / "status.json"
+
+
+def status_event(path):
+    document = json.loads(path.read_text())
+    assert cli.STATUS_TIMESTAMP.fullmatch(document["updated_at"])
+    return tuple(document[key] for key in cli.STATUS_EVENT_KEYS[:-1])
+
+
 def invoke(config, command, monkeypatch, capsys, error=None, *, run_id=None, allow_core_edition_env=False):
     args = [str(SCRIPTS / "deploy-release.py"), str(config), command]
     if run_id is not None:
@@ -256,10 +321,13 @@ def test_receiver_cli_reports_gap_without_consuming_runs(host, monkeypatch, caps
     invoke(config, "poll", monkeypatch, capsys)
     host.publish(3, "market-edition", FINAL, NEXT)
     state = host.root / "control" / "deployment.json"
-    before = state.read_bytes(), calls(host.root)
+    before = json.loads(state.read_text()), calls(host.root)
+    before[0].pop("last_status")
     for _ in range(2):
         invoke(config, "poll", monkeypatch, capsys, f"rollback_from={BASE}")
-    assert before == (state.read_bytes(), calls(host.root))
+    after = json.loads(state.read_text())
+    assert after.pop("last_status")["last_message"] == "no_compatible_release"
+    assert before == (after, calls(host.root))
     assert host.downloads == [1]
 
     host.publish(predecessor_run, "market-edition", NEXT, BASE)
@@ -404,6 +472,248 @@ def test_interrupted_cutover_recovers_before_processing_new_runs(host, monkeypat
     assert host.downloads == [1, 2]
 
 
+def test_status_bootstraps_legacy_state_and_discards_unvalidated_values(host, status_file, monkeypatch, capsys):
+    config = config_at(host.root, "market-edition")
+    set_status_file(config, status_file)
+    private_path = host.root / "control" / "deployment.json"
+    current = {"source_sha": BASE, "directory": "run-007", "deploy_env": "private-current-value"}
+    state = {"current": current, "previous": {"source_sha": "/private/previous"},
+             "retry": {"source_sha": 12}, "pending": {"candidate": {"source_sha": NEXT}},
+             "last_status": {"last_action": "poll", "last_outcome": "error",
+                             "last_message": "private-error-value", "last_run_id": True,
+                             "updated_at": "private-timestamp-value"}}
+    cli.write_state(private_path, state)
+    original = private_path.read_bytes()
+
+    expected = {"current": BASE, "previous": None, "retry": None, "pending": NEXT, "current_bundle": None}
+    expected.update(dict.fromkeys(cli.STATUS_EVENT_KEYS))
+    assert json.loads(invoke(config, "status", monkeypatch, capsys)) == expected
+    assert json.loads(status_file.read_text()) == expected
+    assert stat.S_IMODE(status_file.stat().st_mode) == 0o644
+    assert stat.S_IMODE(private_path.stat().st_mode) == 0o600
+    assert private_path.read_bytes() == original
+
+    old_inode = status_file.stat().st_ino
+    current["directory"] = "../../../private-env"
+    current["source_sha"] = BASE.upper().replace("1", "A")
+    cli.write_state(private_path, state)
+    assert json.loads(invoke(config, "status", monkeypatch, capsys))["current"] is None
+    assert status_file.stat().st_ino != old_inode
+    assert list(status_file.parent.iterdir()) == [status_file]
+    assert "private" not in status_file.read_text()
+
+
+@pytest.mark.parametrize("collision", [
+    "relative", "traversal", "config", "control", "token", "environment", "unrelated", "hardlink",
+    "file_link", "directory_link", "ancestor_link", "writable_directory", "writable_ancestor", "untrusted_directory",
+    "ancestor_acl",
+])
+def test_public_status_rejects_untrusted_destinations(host, status_file, monkeypatch, capsys, collision):
+    config = config_at(host.root, "market-edition")
+    root = host.root
+    target = None
+    expected_error = "public status"
+    directory = status_file.parent
+    if collision == "relative":
+        path = "relative/status.json"
+    elif collision == "traversal":
+        path = f"{directory}/../{directory.name}/{status_file.name}"
+    elif collision in ("config", "control", "token", "environment"):
+        path = {"config": config, "control": root / "control/deployment.json",
+                "token": root / "token", "environment": root / "service.env"}[collision]
+        target = path if path.is_file() else None
+    elif collision in ("unrelated", "hardlink", "file_link"):
+        path = status_file
+        target = directory / "unrelated" if collision != "unrelated" else status_file
+        target.write_text("unrelated contents")
+        target.chmod(0o644)
+        if collision == "hardlink":
+            os.link(target, path)
+        elif collision == "file_link":
+            path.symlink_to(target)
+    else:
+        child = directory / "nested"
+        child.mkdir()
+        path = child / status_file.name if collision in ("writable_ancestor", "ancestor_acl") else status_file
+        if collision in ("directory_link", "ancestor_link"):
+            link = directory / "alias"
+            link.symlink_to(child, target_is_directory=True)
+            path = link / status_file.name
+            if collision == "ancestor_link":
+                (child / "inner").mkdir()
+                path = link / "inner" / status_file.name
+            expected_error = "could not be read"
+        elif collision in ("writable_directory", "writable_ancestor"):
+            directory.chmod(0o775)
+        elif collision == "ancestor_acl":
+            inode = directory.stat().st_ino
+            monkeypatch.setattr(cli.os, "listxattr", lambda fd:
+                                ["system.syno_acl_self"] if os.fstat(fd).st_ino == inode else [])
+        else:
+            inode = directory.stat().st_ino
+            owns = cli.trusted_status_owner
+            monkeypatch.setattr(cli, "trusted_status_owner", lambda info: info.st_ino != inode and owns(info))
+
+    set_status_file(config, path)
+    before = target.read_bytes() if target is not None else None
+    invoke(config, "poll", monkeypatch, capsys, expected_error)
+    if target is not None:
+        assert target.read_bytes() == before
+    else:
+        assert not Path(path).is_file()
+    assert not (root / "control/deployment.json").exists()
+    assert not calls(root) and not host.reads
+
+
+def test_status_tracks_poll_errors_noops_retry_and_rollback(host, status_file, monkeypatch, capsys):
+    config = config_at(host.root, "market-edition")
+    set_status_file(config, status_file)
+    invoke(config, "poll", monkeypatch, capsys)
+    assert status_event(status_file) == ("poll", "noop", None, "no_approved_release")
+    invoke(config, "retry", monkeypatch, capsys, "no failed cutover")
+    assert status_event(status_file) == ("retry", "error", None, "no_retry")
+    invoke(config, "rollback", monkeypatch, capsys, "no compatible verified predecessor")
+    assert status_event(status_file) == ("rollback", "error", None, "no_predecessor")
+
+    host.publish(10, "market-edition", BASE, "none")
+    host.runs[0]["run_number"] = 1
+    host.comparison = "diverged"
+    invoke(config, "poll", monkeypatch, capsys, "outside protected main")
+    assert status_event(status_file) == ("poll", "error", 10, "source_verification_failed")
+    host.comparison = "ahead"
+
+    def broken_download(*args):
+        raise RuntimeError("private /fixture/storage/path")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(host, "download", broken_download)
+        invoke(config, "poll", fault, capsys, "unexpected release failure")
+    assert status_event(status_file) == ("poll", "error", 10, "artifact_verification_failed")
+    assert "private /fixture/storage/path" not in status_file.read_text()
+
+    host.reject_download = "corrupt"
+    invoke(config, "poll", monkeypatch, capsys, "artifact SHA-256 mismatch")
+    assert status_event(status_file) == ("poll", "error", 10, "artifact_verification_failed")
+    assert json.loads(status_file.read_text())["current"] is None
+    host.reject_download = None
+    invoke(config, "poll", monkeypatch, capsys)
+    assert status_event(status_file) == ("poll", "success", 10, "verified")
+    assert json.loads(status_file.read_text())["current_bundle"] == "run-10"
+
+    host.publish(11, "market-edition", BASE, "none")
+    invoke(config, "poll", monkeypatch, capsys, run_id=11)
+    assert status_event(status_file) == ("poll", "noop", 11, "already_current")
+    fail = host.root / "fail-cutover"
+    fail.write_text(host.publish(12, "market-edition", NEXT, BASE))
+    invoke(config, "poll", monkeypatch, capsys, "recovery completed")
+    assert status_event(status_file) == ("poll", "error", 12, "cutover_recovered")
+    document = json.loads(status_file.read_text())
+    assert (document["current"], document["previous"], document["retry"], document["pending"]) == (BASE, None, NEXT, None)
+    fail.unlink()
+    invoke(config, "retry", monkeypatch, capsys)
+    assert status_event(status_file) == ("retry", "success", 12, "verified")
+    invoke(config, "rollback", monkeypatch, capsys)
+    assert status_event(status_file) == ("rollback", "success", 10, "verified")
+    document = json.loads(status_file.read_text())
+    assert (document["current"], document["previous"], document["retry"], document["pending"]) == (BASE, NEXT, None, None)
+
+
+def test_status_tracks_interrupted_cutover_and_recovery_errors(host, status_file, monkeypatch, capsys):
+    config = config_at(host.root, "market-edition")
+    set_status_file(config, status_file)
+    baseline = host.publish(1, "market-edition", BASE, "none")
+    invoke(config, "poll", monkeypatch, capsys)
+    active = host.publish(2, "market-edition", NEXT, BASE)
+    invoke(config, "poll", monkeypatch, capsys)
+    host.publish(3, "market-edition", FINAL, NEXT)
+    activate = cli.Deployment.activate
+
+    def interrupted(self, candidate):
+        assert status_event(status_file) == ("poll", "pending", 3, "cutover_pending")
+        assert json.loads(status_file.read_text())["pending"] == FINAL
+        activate(self, candidate)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault:
+        fault.setattr(cli.Deployment, "activate", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            invoke(config, "poll", fault, capsys)
+    invoke(config, "status", monkeypatch, capsys)
+    assert status_event(status_file) == ("poll", "pending", 3, "cutover_pending")
+
+    fail = host.root / "fail-cutover"
+    fail.write_text(active)
+    invoke(config, "rollback", monkeypatch, capsys, "service failed readiness")
+    assert status_event(status_file) == ("recover", "error", 3, "recovery_failed")
+    document = json.loads(status_file.read_text())
+    assert (document["current"], document["previous"], document["retry"], document["pending"]) == (NEXT, BASE, None, FINAL)
+    assert active not in status_file.read_text() and baseline not in status_file.read_text()
+
+    fail.unlink()
+    invoke(config, "poll", monkeypatch, capsys, "interrupted cutover recovered")
+    assert status_event(status_file) == ("recover", "success", 3, "interrupted_cutover_recovered")
+    document = json.loads(status_file.read_text())
+    assert (document["current"], document["previous"], document["retry"], document["pending"]) == (NEXT, BASE, FINAL, None)
+    assert host.downloads == [1, 2, 3]
+
+
+def test_status_uses_durable_state_after_final_state_write_fails(host, status_file, monkeypatch, capsys):
+    config = config_at(host.root, "market-edition")
+    set_status_file(config, status_file)
+    host.publish(1, "market-edition", BASE, "none")
+    invoke(config, "poll", monkeypatch, capsys)
+    host.publish(2, "market-edition", NEXT, BASE)
+    write = cli.write_state
+
+    def fail_final_save(path, state):
+        if state["current"]["source_sha"] == NEXT:
+            raise OSError("private storage detail")
+        write(path, state)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(cli, "write_state", fail_final_save)
+        invoke(config, "poll", fault, capsys, "could not be read")
+    assert status_event(status_file) == ("poll", "error", 2, "state_write_failed")
+    document = json.loads(status_file.read_text())
+    assert (document["current"], document["previous"], document["retry"], document["pending"]) == (BASE, None, None, NEXT)
+    assert "private storage detail" not in status_file.read_text()
+
+
+def test_status_repairs_missing_public_snapshot_after_public_write_failure(host, status_file, monkeypatch, capsys):
+    config = config_at(host.root, "market-edition")
+    set_status_file(config, status_file)
+    host.publish(1, "market-edition", BASE, "none")
+
+    def fail_publish(path, status):
+        raise OSError("private path detail")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(cli, "write_public_status", fail_publish)
+        assert f"Verified market-edition {BASE}" in invoke(config, "poll", fault, capsys)
+    assert not status_file.exists()
+    assert json.loads(invoke(config, "status", monkeypatch, capsys))["current"] == BASE
+    assert status_event(status_file) == ("poll", "success", 1, "verified")
+
+
+def test_status_reports_persisted_events_without_a_public_file(host, monkeypatch, capsys):
+    config = config_at(host.root, "market-edition")
+    state_path = host.root / "control/deployment.json"
+    expected = dict.fromkeys((*cli.STATUS_DEPLOYMENT_KEYS, *cli.STATUS_EVENT_KEYS))
+    assert json.loads(invoke(config, "status", monkeypatch, capsys)) == expected
+    assert not state_path.exists()
+
+    host.publish(1, "market-edition", BASE, "none")
+    invoke(config, "poll", monkeypatch, capsys)
+    before = state_path.read_bytes()
+    stored = json.loads(before)["last_status"]
+    assert stored == dict(zip(cli.STATUS_EVENT_KEYS, ("poll", "success", 1, "verified", stored["updated_at"])))
+    assert cli.STATUS_TIMESTAMP.fullmatch(stored["updated_at"])
+    assert json.loads(invoke(config, "status", monkeypatch, capsys)) == {
+        **expected, "current": BASE, "current_bundle": "run-1", **stored,
+    }
+    assert state_path.read_bytes() == before
+
+
 def test_download_trust_checks_and_lock_precede_docker(host, monkeypatch, capsys):
     config = config_at(host.root, "market-edition")
     host.publish(1, "market-edition", BASE, "none")
@@ -431,9 +741,10 @@ def test_download_trust_checks_and_lock_precede_docker(host, monkeypatch, capsys
 
 
 @pytest.mark.parametrize("quote", [None, "", "'", '"'])
-def test_core_uses_existing_preflight_and_cutover_shells(host, monkeypatch, capsys, quote):
+def test_core_uses_existing_preflight_and_cutover_shells(host, status_file, monkeypatch, capsys, quote):
     root = host.root
     config = config_at(root, "core")
+    set_status_file(config, status_file)
     environment = (
         "INVESTKITCHEN_PORTFOLIO_AUTHORITY=checkpoint\n"
         "INVESTKITCHEN_MARKET_PROVIDER=toss-native-subprocess\n"
@@ -460,13 +771,18 @@ def test_core_uses_existing_preflight_and_cutover_shells(host, monkeypatch, caps
         "container": {"image": baseline, "status": "healthy"},
     }))
     assert f"Adopted verified core {BASE}" in invoke(config, "adopt", monkeypatch, capsys)
+    assert status_event(status_file) == ("adopt", "success", None, "adopted")
     host.publish(2, "core", NEXT, BASE)
     failure = root / "fail-core-preflight"
     failure.touch()
     invoke(config, "poll", monkeypatch, capsys, "Core install-image.sh failed")
+    assert status_event(status_file) == ("poll", "error", 2, "core_preflight_failed")
     assert not any("up" in command for command in calls(root))
     failure.unlink()
     assert f"Verified core {NEXT}" in invoke(config, "poll", monkeypatch, capsys)
+    assert status_event(status_file) == ("poll", "success", 2, "verified")
+    public = json.loads(status_file.read_text())
+    assert (public["current"], public["previous"], public["current_bundle"]) == (NEXT, BASE, "run-2")
     trace = calls(root)
     preflight = next(command for command in trace if "preflight" in command)
     assert "--portfolio-checkpoint-root" in preflight and "--market-secret-file" in preflight
