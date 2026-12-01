@@ -15,15 +15,17 @@
 set -eu
 
 usage() {
-    printf 'Usage: %s [--verify] [--visudo PATH] OPERATOR PYTHON RELEASE_DIR CORE_CONFIG\n' "${0##*/}" >&2
+    printf 'Usage: %s [--verify] [--visudo PATH] [--clients] OPERATOR PYTHON RELEASE_DIR CONFIG\n' "${0##*/}" >&2
     exit 64
 }
 
 action=install
 visudo=/usr/sbin/visudo
+target=core
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --verify) action=verify; shift ;;
+        --clients) target=clients; shift ;;
         --visudo)
             [ "$#" -ge 2 ] || usage
             visudo=$2
@@ -92,7 +94,7 @@ exit 1
 '
 
 exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/root \
-    /bin/sh -c "$launcher" ik-install "$2" "$launcher" "$action" "$visudo" "$@" <<'PYTHON'
+    /bin/sh -c "$launcher" ik-install "$2" "$launcher" "$action" "$visudo" "$target" "$@" <<'PYTHON'
 import fcntl
 import shlex
 import signal
@@ -279,12 +281,12 @@ def check_system_commands():
             raise ValueError(f"Missing required Core shell command: {command}")
 
 
-def check_entrypoints(python, release_dir, config_path):
+def check_entrypoints(python, release_dir, config_path, target):
     require(sys.version_info >= (3, 10), "Python 3.10 or newer is required")
     trusted(python)
     trusted(release_dir, directory=True)
-    for name in ("deploy-release.py", "release_common.py", "release_github.py",
-                 "install-image.sh", "cutover.sh"):
+    entries = ("deploy-release.py", "install-image.sh", "cutover.sh") if target == "core" else ("deploy-clients.py",)
+    for name in (*entries, "release_common.py", "release_github.py"):
         trusted(str(Path(release_dir) / name))
 
     private(config_path)
@@ -314,8 +316,8 @@ exec(trust_checks)
 run_release = '''\
 from types import ModuleType
 
-python, release_dir, config_path, operation = sys.argv[1:]
-check_entrypoints(python, release_dir, config_path)
+python, release_dir, config_path, operation, target, *parameters = sys.argv[1:]
+check_entrypoints(python, release_dir, config_path, target)
 directory = Path(release_dir)
 # Load only these reviewed source files. Isolated Python keeps the caller's
 # environment, user packages and local bytecode off the import path.
@@ -325,29 +327,37 @@ for name in ("release_common", "release_github"):
     module.__file__ = str(source)
     sys.modules[name] = module
     exec(compile(source.read_bytes(), str(source), "exec"), vars(module))
-source = directory / "deploy-release.py"
+source = directory / ("deploy-release.py" if target == "core" else "deploy-clients.py")
 program = compile(source.read_bytes(), str(source), "exec")
-sys.argv[:] = [str(source), config_path, operation]
+sys.argv[:] = [str(source), config_path, operation, *parameters]
 controller = {"__name__": "_release_controller", "__file__": str(source)}
 exec(program, controller)
-controller["main"](validate_config=validate_config)
+if target == "core":
+    controller["main"](validate_config=validate_config)
+else:
+    controller["main"](private=private, trusted=trusted, trusted_executable=trusted_executable,
+                       check_core_data=check_core_data)
 '''
 
 sudoers = "/etc/sudoers"
-policy = Path("/etc/sudoers.d/investkitchen-deploy-core")
-wrappers = {operation: Path(f"/usr/local/sbin/ik-deploy-core-{operation}")
-            for operation in ("status", "poll")}
 
 
 def wrapper_content(launcher, python, release_dir, config_path, operation):
     command = shlex.join(["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=/root",
                           "/bin/sh", "-c", launcher, wrappers[operation].name, python,
-                          python, release_dir, config_path, operation])
+                          python, release_dir, config_path, operation, target])
+    request = ""
+    if operation == "apply":
+        request = ("IFS= read -r run_id || exit 64\n"
+                   "case \"$run_id\" in ''|*[!0-9]*|0*) exit 64 ;; esac\n"
+                   "[ \"${#run_id}\" -le 19 ] || exit 64\n")
+        command += ' "$run_id"'
     return (f"#!/bin/sh\n"
             f"if [ \"$#\" -ne 0 ]; then\n"
             f"    echo 'Usage: {wrappers[operation]}' >&2\n"
             f"    exit 64\n"
             f"fi\n"
+            f"{request}"
             f"# Preserve controller stdout, including its sanitized status JSON.\n"
             f"if {command} 2>/dev/null <<'IK_RELEASE_PYTHON'\n"
             f"{trust_checks}\n{run_release}IK_RELEASE_PYTHON\n"
@@ -355,7 +365,7 @@ def wrapper_content(launcher, python, release_dir, config_path, operation):
             f"    exit 0\n"
             f"else\n"
             f"    result=$?\n"
-            f"    echo 'Core release command failed. Ask the NAS owner to check the release controller.' >&2\n"
+            f"    echo 'Synology release command failed. Check its status before retrying.' >&2\n"
             f"    exit \"$result\"\n"
             f"fi\n").encode("utf-8")
 
@@ -368,20 +378,20 @@ def run(*args):
 def check_policy(operator, sudo, visudo):
     result = run(visudo, "-cf", sudoers)
     require(result.returncode == 0 and f"{policy}: parsed OK" in result.stdout.splitlines(),
-            "Full sudoers configuration failed validation or omitted the Core rule")
+            "Full sudoers configuration failed validation or omitted the release rule")
 
     as_operator = (sudo, "-n", "-u", operator, "--", sudo, "-n", "-k", "-u", "root")
     for wrapper in map(str, wrappers.values()):
         require(run(wrapper, "--verify-denied").returncode == 64
                 and run(wrapper, "").returncode == 64, "Wrapper failed its argument guard")
         require(run(*as_operator, "-l", "--", wrapper).returncode == 0,
-                "Operator cannot use a bare Core wrapper")
+                "Operator cannot use a bare release wrapper")
         # Listing permission does not test password enforcement for an administrator.
         # The wrapper's own argument guard prevents an operation even if sudo grants this call.
         require(run(*as_operator, "--", wrapper, "--verify-denied").returncode == 1,
-                "Sudo policy did not reject arguments for a Core wrapper")
+                "Sudo policy did not reject arguments for a release wrapper")
     require(run(*as_operator, "--", str(wrappers["status"])).returncode == 0,
-            "Noninteractive Core status failed for the intended operator")
+            "Noninteractive release status failed for the intended operator")
 
 
 def present(path, expected, mode):
@@ -437,8 +447,9 @@ def install(action, operator, launcher, python, release_dir, config_path, visudo
     require(len(local) == 1 and int(local[0][2]) > 0
             and pwd.getpwnam(operator).pw_uid == int(local[0][2]),
             "Operator must be an existing non-root local account")
-    check_entrypoints(python, release_dir, config_path)
-    validate_config(json.loads(Path(config_path).read_text(encoding="utf-8")))
+    check_entrypoints(python, release_dir, config_path, target)
+    if target == "core":
+        validate_config(json.loads(Path(config_path).read_text(encoding="utf-8")))
     sudo, visudo = trusted_executable("/usr/bin/sudo"), trusted_executable(visudo)
     trusted(sudoers)
     trusted(str(policy.parent), directory=True)
@@ -491,10 +502,13 @@ def interrupted(signum, frame):
 for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
     signal.signal(name, interrupted)
 
-launcher, action, visudo, operator, python, release_dir, config_path = sys.argv[1:]
+launcher, action, visudo, target, operator, python, release_dir, config_path = sys.argv[1:]
+policy = Path(f"/etc/sudoers.d/investkitchen-deploy-{target}")
+operations = ("status", "poll") if target == "core" else ("status", "apply")
+wrappers = {operation: Path(f"/usr/local/sbin/ik-deploy-{target}-{operation}") for operation in operations}
 try:
     install(action, operator, launcher, python, release_dir, config_path, visudo)
 except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
-    sys.exit(f"Core wrapper {action} failed: {error}")
-print("Core on-demand wrappers verified.")
+    sys.exit(f"Synology {target} wrapper {action} failed: {error}")
+print(f"{target.capitalize()} on-demand wrappers verified.")
 PYTHON

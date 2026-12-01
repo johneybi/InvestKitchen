@@ -14,6 +14,10 @@ COMPOSE_FILES = {
     )),
     "market-edition": ("deploy/synology/market-edition.compose.yml",),
 }
+CLIENTS = "clients"
+RELEASE_TARGETS = frozenset((*COMPOSE_FILES, CLIENTS))
+INITIAL_TARGETS = frozenset(("market-edition", CLIENTS))
+MAX_CLIENT_SOURCE = 16 << 20
 
 
 class ReleaseError(Exception):

@@ -10,7 +10,10 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
-from release_common import COMPOSE_FILES, IMAGE_ID, SHA, ReleaseError, digest, image_ref, require
+from release_common import (
+    CLIENTS, COMPOSE_FILES, IMAGE_ID, INITIAL_TARGETS, MAX_CLIENT_SOURCE, SHA,
+    ReleaseError, digest, image_ref, require,
+)
 
 WORKFLOW = "synology-release.yml"
 BRANCH = "main"
@@ -71,7 +74,7 @@ class GitHub:
             require(len(runs) == size, "GitHub run listing is incomplete; use poll --run-id for a reviewed run")
 
     def release_selection(self, target, run):
-        rollback = "([0-9a-f]{40}|none)" if target == "market-edition" else "([0-9a-f]{40})"
+        rollback = "([0-9a-f]{40}|none)" if target in INITIAL_TARGETS else "([0-9a-f]{40})"
         match = re.fullmatch(rf"Synology {target} ([0-9a-f]{{40}}) from {rollback}", run["display_title"])
         if (match and run["path"].partition("@")[0] == f".github/workflows/{WORKFLOW}"
                 and run["event"] == "workflow_dispatch" and run["run_attempt"] == 1
@@ -156,19 +159,23 @@ class GitHub:
                 "artifact is expired or does not match the approved run")
         size = artifact["size_in_bytes"]
         expected = artifact.get("digest", "")
-        require(type(size) is int and 0 < size <= MAX_ARCHIVE
+        limit = MAX_CLIENT_SOURCE + (1 << 20) if target == CLIENTS else MAX_ARCHIVE
+        require(type(size) is int and 0 < size <= limit
                 and IMAGE_ID.fullmatch(expected or ""), "artifact metadata is missing a valid size or SHA-256")
         download = destination / "download.zip"
         self.download(artifact["id"], size, download)
         require(f"sha256:{digest(download)}" == expected, "GitHub artifact SHA-256 mismatch")
 
-        files = {"image.tar", "manifest.json", *COMPOSE_FILES[target]}
+        files = {"source.tar", "manifest.json"} if target == CLIENTS else {
+            "image.tar", "manifest.json", *COMPOSE_FILES[target],
+        }
+        limits = {"image.tar": MAX_ARCHIVE, "source.tar": MAX_CLIENT_SOURCE}
         with ZipFile(download) as bundle:
             require(len(bundle.namelist()) == len(files) and set(bundle.namelist()) == files,
                     "unexpected files in release archive")
             for name in files:
                 info = bundle.getinfo(name)
-                require(0 < info.file_size <= (MAX_ARCHIVE if name == "image.tar" else 1 << 20),
+                require(0 < info.file_size <= limits.get(name, 1 << 20),
                         "release member exceeds size limit")
                 output = destination / Path(name)
                 output.parent.mkdir(parents=True, exist_ok=True)
@@ -179,9 +186,14 @@ class GitHub:
         expected_fields = {
             "schema": 1, "repository": self.repository.lower(), "run_id": run_id,
             "workflow_sha": run["head_sha"], "target": target, "source_sha": source,
-            "rollback_from": rollback_from, "platform": "linux/amd64",
-            "image": image_ref(target, source, run_id),
+            "rollback_from": rollback_from,
         }
+        if target == CLIENTS:
+            checksum = digest(destination / "source.tar")
+            require(type(manifest) is dict and manifest == {**expected_fields, "source_sha256": checksum},
+                    "manifest or source archive does not match the approved release")
+            return {**manifest, "number": run["run_number"]}
+        expected_fields.update(platform="linux/amd64", image=image_ref(target, source, run_id))
         require(all(manifest.get(name) == value for name, value in expected_fields.items())
                 and IMAGE_ID.fullmatch(manifest.get("image_id", ""))
                 and digest(destination / "image.tar") == manifest.get("image_sha256"),
