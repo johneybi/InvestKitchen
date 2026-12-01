@@ -71,6 +71,29 @@ def test_apply_passes_exact_release_run_through_argument_free_wrapper():
     assert kwargs["body"] == b"421\n"
 
 
+def test_client_package_records_initial_rollback_and_archive_digest(tmp_path, monkeypatch):
+    package = runpy.run_path(str(SYNOL / "build-release.py"))["package"]
+    monkeypatch.setitem(package.__globals__, "selection", lambda: SOURCE)
+    for key, value in {
+        "TARGET": "clients", "ROLLBACK_FROM": "none", "GITHUB_RUN_ID": "421",
+        "GITHUB_REPOSITORY": "example/InvestKitchen", "GITHUB_SHA": "a" * 40,
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    def archive(args, *, check):
+        assert check and args[-3:] == [SOURCE, "protocol", "deploy/synology/codex-mcp.sh"]
+        Path(args[args.index("-o") + 1]).write_bytes(b"archive")
+
+    monkeypatch.setattr(package.__globals__["subprocess"], "run", archive)
+    output = tmp_path / "package"
+    package(output)
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    assert manifest["rollback_from"] == "none"
+    assert manifest["source_sha"] == SOURCE
+    assert manifest["source_sha256"] == package.__globals__["digest"](output / "source.tar")
+    assert set(path.name for path in output.iterdir()) == {"manifest.json", "source.tar"}
+
+
 def test_clients_cannot_apply_the_wrong_running_baseline():
     github = SimpleNamespace(
         run=lambda _: {"status": "completed", "conclusion": "success"},
