@@ -196,7 +196,15 @@ Core release poll disabled when using this mode.
    ```
 
    The installer checks the sudoers rule with `visudo` and verifies that the
-   operator can query status without a password. The two `NOPASSWD` commands
+   operator can query status without a password. It uses `/usr/sbin/visudo`
+   by default. On hosts with a separate sudoers validator, pass its absolute
+   path to both commands with `--visudo /usr/local/sbin/ik-visudo`. Use an
+   executable with a sudoers grammar compatible with the host `sudo`. Keep the
+   validator and all its parent directories root-owned and protected from
+   non-root writes. The installer uses the host `/usr/bin/sudo` for permission
+   and argument checks.
+
+   The two `NOPASSWD` commands
    are `/usr/local/sbin/ik-deploy-core-status` and
    `/usr/local/sbin/ik-deploy-core-poll`, each with zero arguments.
    Operational recovery, explicit run selection, and environment transitions

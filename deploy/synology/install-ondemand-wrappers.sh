@@ -15,15 +15,25 @@
 set -eu
 
 usage() {
-    printf 'Usage: %s [--verify] OPERATOR PYTHON RELEASE_DIR CORE_CONFIG\n' "${0##*/}" >&2
+    printf 'Usage: %s [--verify] [--visudo PATH] OPERATOR PYTHON RELEASE_DIR CORE_CONFIG\n' "${0##*/}" >&2
     exit 64
 }
 
 action=install
-if [ "${1-}" = --verify ]; then
-    action=verify
-    shift
-fi
+visudo=/usr/sbin/visudo
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --verify) action=verify; shift ;;
+        --visudo)
+            [ "$#" -ge 2 ] || usage
+            visudo=$2
+            shift 2
+            ;;
+        --) shift; break ;;
+        -*) usage ;;
+        *) break ;;
+    esac
+done
 [ "$#" -eq 4 ] || usage
 
 # The installer and the generated wrappers both check Python before executing
@@ -82,7 +92,7 @@ exit 1
 '
 
 exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/root \
-    /bin/sh -c "$launcher" ik-install "$2" "$launcher" "$action" "$@" <<'PYTHON'
+    /bin/sh -c "$launcher" ik-install "$2" "$launcher" "$action" "$visudo" "$@" <<'PYTHON'
 import fcntl
 import pwd
 import shlex
@@ -231,7 +241,7 @@ exec(program, {"__name__": "__main__", "__file__": str(source)})
 '''
 
 sudo = "/usr/bin/sudo"
-visudo = "/usr/sbin/visudo"
+sudoers = "/etc/sudoers"
 policy = Path("/etc/sudoers.d/investkitchen-deploy-core")
 wrappers = {operation: Path(f"/usr/local/sbin/ik-deploy-core-{operation}")
             for operation in ("status", "poll")}
@@ -263,8 +273,8 @@ def run(*args):
                           stderr=subprocess.STDOUT, text=True)
 
 
-def check_policy(operator):
-    result = run(visudo, "-c")
+def check_policy(operator, visudo):
+    result = run(visudo, "-cf", sudoers)
     require(result.returncode == 0 and f"{policy}: parsed OK" in result.stdout.splitlines(),
             "Full sudoers configuration failed validation or omitted the Core rule")
 
@@ -324,7 +334,7 @@ def install_lock(directory):
         os.close(fd)
 
 
-def install(action, operator, launcher, python, release_dir, config_path):
+def install(action, operator, launcher, python, release_dir, config_path, visudo):
     require(operator != "ALL" and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", operator),
             "Use a literal local operator username")
     trusted("/etc/passwd")
@@ -337,7 +347,7 @@ def install(action, operator, launcher, python, release_dir, config_path):
     for executable in (sudo, visudo):
         trusted(executable)
         require(os.access(executable, os.X_OK), f"Required executable is unavailable: {executable}")
-    trusted("/etc/sudoers")
+    trusted(sudoers)
     trusted(str(policy.parent), directory=True)
     sbin = wrappers["status"].parent
     trusted(str(sbin), directory=True)
@@ -353,10 +363,10 @@ def install(action, operator, launcher, python, release_dir, config_path):
         if action == "verify" or have_policy:
             require(have_policy and not missing, "The Core wrapper installation is incomplete")
             require(run(visudo, "-cf", str(policy)).returncode == 0, "Invalid installed Core rule")
-            check_policy(operator)
+            check_policy(operator, visudo)
             return
 
-        require(run(visudo, "-c").returncode == 0, "Existing sudoers configuration is invalid")
+        require(run(visudo, "-cf", sudoers).returncode == 0, "Existing sudoers configuration is invalid")
         # Stage on each destination filesystem. The hidden staging directory
         # is skipped by sudoers' includedir processing.
         with tempfile.TemporaryDirectory(prefix=".ik-deploy-", dir=policy.parent) as rules, \
@@ -373,7 +383,7 @@ def install(action, operator, launcher, python, release_dir, config_path):
             try:
                 publish(candidate, policy)
                 sync_directory(policy.parent)
-                check_policy(operator)
+                check_policy(operator, visudo)
             except BaseException:
                 if os.path.lexists(policy) and os.path.samestat(info, policy.lstat()):
                     policy.unlink()
@@ -388,9 +398,9 @@ def interrupted(signum, frame):
 for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
     signal.signal(name, interrupted)
 
-launcher, action, operator, python, release_dir, config_path = sys.argv[1:]
+launcher, action, visudo, operator, python, release_dir, config_path = sys.argv[1:]
 try:
-    install(action, operator, launcher, python, release_dir, config_path)
+    install(action, operator, launcher, python, release_dir, config_path, visudo)
 except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
     sys.exit(f"Core wrapper {action} failed: {error}")
 print("Core on-demand wrappers verified.")
