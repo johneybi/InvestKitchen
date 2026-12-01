@@ -467,6 +467,55 @@ def test_installer_selects_validator(installer_source, options, expected):
     assert result.stdout.strip() == expected
 
 
+@pytest.mark.parametrize("argument_result", (1, 64))
+def test_sudo_verification_checks_noninteractive_execution(installer_source, argument_result):
+    embedded = installer_source.split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
+    verifier, = (node for node in ast.parse(embedded).body if isinstance(node, ast.FunctionDef)
+                 and node.name == "check_policy")
+    status = Path("/usr/local/sbin/ik-deploy-core-status")
+    poll = Path("/usr/local/sbin/ik-deploy-core-poll")
+    policy = Path("/etc/sudoers.d/investkitchen-deploy-core")
+    sudo = "/usr/bin/sudo"
+    visudo = "/usr/local/sbin/ik-visudo"
+    as_operator = (sudo, "-n", "-u", "operator", "--", sudo, "-n", "-k", "-u", "root")
+    denied_attempts = []
+
+    def run(*args):
+        if args == (visudo, "-cf", "/etc/sudoers"):
+            return SimpleNamespace(returncode=0, stdout=f"{policy}: parsed OK\n")
+        if args[0] in (str(status), str(poll)):
+            assert args[1:] in (("--verify-denied",), ("",))
+            return SimpleNamespace(returncode=64)
+        assert args[:len(as_operator)] == as_operator
+        command = args[len(as_operator):]
+        if command[0] == "-l":
+            # A password-backed administrator can list even the command with arguments.
+            return SimpleNamespace(returncode=0)
+        if command[-1] == "--verify-denied":
+            assert command[:2] in (("--", str(status)), ("--", str(poll)))
+            denied_attempts.append(command[1])
+            return SimpleNamespace(returncode=argument_result)
+        assert command == ("--", str(status))
+        return SimpleNamespace(returncode=0)
+
+    def require(condition, message):
+        if not condition:
+            raise ValueError(message)
+
+    namespace = {
+        "run": run, "require": require, "sudoers": "/etc/sudoers", "policy": policy,
+        "wrappers": {"status": status, "poll": poll},
+    }
+    exec(compile(ast.Module(body=[verifier], type_ignores=[]), "<sudo policy fixture>", "exec"), namespace)
+    if argument_result == 1:
+        namespace["check_policy"]("operator", sudo, visudo)
+        assert denied_attempts == [str(status), str(poll)]
+    else:
+        with pytest.raises(ValueError, match="did not reject"):
+            namespace["check_policy"]("operator", sudo, visudo)
+        assert denied_attempts == [str(status)]
+
+
 @pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None,
                     reason="The NAS wrappers require a POSIX shell")
 @pytest.mark.parametrize("action", ("status", "poll"))

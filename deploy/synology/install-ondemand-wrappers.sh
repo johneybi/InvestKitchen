@@ -376,7 +376,9 @@ def check_policy(operator, sudo, visudo):
                 and run(wrapper, "").returncode == 64, "Wrapper failed its argument guard")
         require(run(*as_operator, "-l", "--", wrapper).returncode == 0,
                 "Operator cannot use a bare Core wrapper")
-        require(run(*as_operator, "-l", "--", wrapper, "--verify-denied").returncode == 1,
+        # Listing permission does not test password enforcement for an administrator.
+        # The wrapper's own argument guard prevents an operation even if sudo grants this call.
+        require(run(*as_operator, "--", wrapper, "--verify-denied").returncode == 1,
                 "Sudo policy did not reject arguments for a Core wrapper")
     require(run(*as_operator, "--", str(wrappers["status"])).returncode == 0,
             "Noninteractive Core status failed for the intended operator")
