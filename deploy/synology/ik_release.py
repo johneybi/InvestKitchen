@@ -15,15 +15,13 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from release_common import SHA, ReleaseError, require
+from release_common import CLIENTS, SHA, ReleaseError, require
 from release_github import BRANCH, WORKFLOW
 from release_tier import classify_paths
 
 CI_WORKFLOW = "test.yml"
-NAS_WRAPPER = "/usr/local/sbin/ik-deploy-core-"
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 NAS_ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}")
-TITLE = re.compile(r"Synology core ([0-9a-f]{40}) from ([0-9a-f]{40})")
 BUNDLE = re.compile(r"baseline|run-[1-9][0-9]{0,18}")
 READ_TIMEOUT = 30
 POLL_TIMEOUT = 1800
@@ -60,7 +58,7 @@ def run_command(args, *, label, timeout, limit, body=None):
             if body is not None:
                 try:
                     with process.stdin:
-                        process.stdin.write(json.dumps(body).encode("utf-8"))
+                        process.stdin.write(body if isinstance(body, bytes) else json.dumps(body).encode("utf-8"))
                 except BrokenPipeError:
                     pass
             reader.join(max(0, deadline - time.monotonic()))
@@ -421,11 +419,13 @@ class GitHub:
                             body={"ref": BRANCH, "return_run_details": True,
                                   "inputs": {"target": "core", "source_sha": source, "rollback_from": baseline}})
 
-    def release_pair(self, run, workflow):
+    def release_pair(self, run, workflow, target="core"):
         workflow_sha = self.identity(run, workflow, WORKFLOW, "workflow_dispatch")
         title = run.get("display_title")
-        match = TITLE.fullmatch(title) if isinstance(title, str) else None
-        require(match and number(run.get("run_attempt")) == 1, "Expected a first-attempt Core release run")
+        baseline = r"[0-9a-f]{40}|none" if target == CLIENTS else r"[0-9a-f]{40}"
+        pattern = rf"Synology {target} ([0-9a-f]{{40}}) from ({baseline})"
+        match = re.fullmatch(pattern, title) if isinstance(title, str) else None
+        require(match and number(run.get("run_attempt")) == 1, f"Expected a first-attempt {target} release run")
         number(record(run.get("actor")).get("id"))
         return match[1], match[2], workflow_sha
 
@@ -537,22 +537,28 @@ def status_record(value):
 
 
 class Nas:
-    def __init__(self, alias, command=run_command):
+    def __init__(self, alias, command=run_command, *, target="core"):
         self.alias = alias
         self.command = command
+        self.target = target
 
-    def invoke(self, action, timeout):
+    def invoke(self, action, timeout, *, body=None):
         args = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes",
                 "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=1",
                 "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", "ControlPath=none",
-                self.alias, "sudo", "-n", NAS_WRAPPER + action]
-        return self.command(args, label=f"NAS Core {action}", timeout=timeout, limit=NAS_BYTES)
+                self.alias, "sudo", "-n", f"/usr/local/sbin/ik-deploy-{self.target}-{action}"]
+        kwargs = {} if body is None else {"body": body}
+        label = "Core" if self.target == "core" else self.target
+        return self.command(args, label=f"NAS {label} {action}", timeout=timeout, limit=NAS_BYTES, **kwargs)
 
     def status(self):
         return status_record(decode_json(self.invoke("status", READ_TIMEOUT)))
 
     def poll(self):
         self.invoke("poll", POLL_TIMEOUT)
+
+    def apply(self, run_id):
+        self.invoke("apply", POLL_TIMEOUT, body=f"{run_id}\n".encode("ascii"))
 
 
 def ready_baseline(status):
@@ -562,15 +568,15 @@ def ready_baseline(status):
     return status["current"]
 
 
-def verify_applied_run(status, run_id):
+def verify_applied_run(status, run_id, action="poll"):
     bundle = status.get("current_bundle")
     last_run = status.get("last_run_id")
     outcome = status.get("last_outcome")
-    last_poll_succeeded = status.get("last_action") == "poll" and outcome == "success"
+    last_action_succeeded = status.get("last_action") == action and outcome == "success"
     if bundle is None:
-        return last_run == run_id and last_poll_succeeded
+        return last_run == run_id and last_action_succeeded
     return (bundle == f"run-{run_id}" and last_run in (None, run_id)
-            and status.get("last_action") in (None, "poll") and outcome in (None, "success"))
+            and status.get("last_action") in (None, action) and outcome in (None, "success"))
 
 
 def apply_release(github, nas, run_id, workflow, *, expected=None):
@@ -611,6 +617,32 @@ def apply_release(github, nas, run_id, workflow, *, expected=None):
             f"NAS poll did not confirm run {run_id} at {source}. "
             "Another release may have been selected. Review the reported status before any further action.")
     print(f"Verified Core {source} from release run {run_id}.", flush=True)
+
+
+def apply_clients(github, nas, run_id, workflow):
+    run = github.run(run_id)
+    source, baseline, workflow_sha = github.release_pair(run, workflow, CLIENTS)
+    require(successful(run, f"Release run {run_id}"), "Release run has not completed successfully")
+    github.require_ancestor(workflow_sha, github.main_head())
+    github.require_ancestor(source, workflow_sha)
+    before = nas.status()
+    if before["current"] != source or not verify_applied_run(before, run_id, "apply"):
+        recoverable = before["pending"] is None or before.get("last_run_id") == run_id
+        require(recoverable and (before["current"] or "none") == baseline,
+                "NAS clients baseline does not match the release. Review status before applying")
+        try:
+            nas.apply(run_id)
+        except ReleaseError as error:
+            observed = nas.status()
+            require(observed.get("last_outcome") != "rolled_back",
+                    f"NAS clients reverted release run {run_id}. Review the reported status before retrying")
+            raise error
+    observed = nas.status()
+    require(observed["current"] == source and observed["previous"] == (None if baseline == "none" else baseline)
+            and observed["pending"] is None and observed["retry"] is None
+            and verify_applied_run(observed, run_id, "apply"),
+            f"NAS clients did not confirm release run {run_id}")
+    print(f"Verified Synology clients {source} from release run {run_id}.", flush=True)
 
 
 def ship(github, nas, pr, dry_run):
@@ -680,11 +712,13 @@ def main(argv=None):
     tier = commands.add_parser("tier", help="classify paths or the complete changed-file list of a PR")
     tier.add_argument("paths", nargs="*")
     tier.add_argument("--pr", type=positive_id, metavar="N")
-    commands.add_parser("status", help="read the Core deployment status on the NAS")
+    status = commands.add_parser("status", help="read the deployment status on the NAS")
+    status.add_argument("--target", choices=("core", CLIENTS), default="core")
     ship_cmd = commands.add_parser("ship", help="preflight and ship an open Tier 1 PR")
     ship_cmd.add_argument("pr", type=positive_id, metavar="PR")
     ship_cmd.add_argument("--dry-run", action="store_true")
-    apply_cmd = commands.add_parser("apply", help="apply an existing successful, approved Core release run")
+    apply_cmd = commands.add_parser("apply", help="apply an existing successful, approved release run")
+    apply_cmd.add_argument("--target", choices=("core", CLIENTS), default="core")
     apply_cmd.add_argument("--run-id", type=positive_id, required=True, metavar="ID")
     args = parser.parse_args(argv)
     if args.command == "tier" and args.pr is not None and args.paths:
@@ -696,7 +730,8 @@ def main(argv=None):
         parser.error("provide --nas SSH_ALIAS or set IK_RELEASE_NAS")
 
     try:
-        github, nas = GitHub(args.repo), Nas(args.nas)
+        github = GitHub(args.repo)
+        nas = Nas(args.nas, target=CLIENTS) if getattr(args, "target", "core") == CLIENTS else Nas(args.nas)
         if args.command == "tier":
             paths = args.paths if args.pr is None else github.pull_paths(args.pr, github.pull(args.pr))
             report_tier(paths)
@@ -706,7 +741,10 @@ def main(argv=None):
             ship(github, nas, args.pr, args.dry_run)
         else:
             workflow = github.workflow(WORKFLOW)
-            apply_release(github, nas, args.run_id, workflow)
+            if args.target == CLIENTS:
+                apply_clients(github, nas, args.run_id, workflow)
+            else:
+                apply_release(github, nas, args.run_id, workflow)
     except ReleaseError as error:
         parser.exit(1, f"{error}\n")
 

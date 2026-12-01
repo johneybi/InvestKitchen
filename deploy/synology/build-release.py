@@ -9,7 +9,10 @@ import subprocess
 import tarfile
 import tempfile
 
-from release_common import COMPOSE_FILES, SHA, SHA256, ReleaseError, digest, image_ref, require
+from release_common import (
+    CLIENTS, COMPOSE_FILES, INITIAL_TARGETS, MAX_CLIENT_SOURCE, RELEASE_TARGETS,
+    SHA, SHA256, ReleaseError, digest, image_ref, require,
+)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -31,9 +34,9 @@ def selection():
     allowed = os.environ.get("RELEASE_ACTOR_IDS", "").split()
     require(all(actor.isdecimal() for actor in allowed)
             and os.environ.get("RELEASE_ACTOR_ID") in allowed, "release operator is unauthorized")
-    require(target in COMPOSE_FILES and SHA.fullmatch(source), "invalid target or source SHA")
-    require(SHA.fullmatch(rollback) or (target == "market-edition" and rollback == "none"),
-            "provide the current state-compatible SHA, or none for first receiver install")
+    require(target in RELEASE_TARGETS and SHA.fullmatch(source), "invalid target or source SHA")
+    require(SHA.fullmatch(rollback) or (target in INITIAL_TARGETS and rollback == "none"),
+            "provide the current state-compatible SHA, or none for a supported first install")
     controller = os.environ["GITHUB_SHA"]
     require(git("rev-parse", "HEAD") == controller and git("cat-file", "-t", source) == "commit",
             "expected the workflow checkout and an exact commit object")
@@ -65,6 +68,20 @@ def package(out):
     target = os.environ["TARGET"]
     source = selection()
     run_id = int(os.environ["GITHUB_RUN_ID"])
+    if target == CLIENTS:
+        out.mkdir(parents=True)
+        archive = out / "source.tar"
+        subprocess.run([
+            "git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), source,
+            "protocol", "deploy/synology/codex-mcp.sh",
+        ], check=True)
+        require(0 < archive.stat().st_size <= MAX_CLIENT_SOURCE, "client source archive exceeds size limit")
+        (out / "manifest.json").write_text(json.dumps({
+            "schema": 1, "repository": os.environ["GITHUB_REPOSITORY"].lower(), "run_id": run_id,
+            "workflow_sha": os.environ["GITHUB_SHA"], "target": target, "source_sha": source,
+            "rollback_from": rollback_from, "source_sha256": digest(archive),
+        }, indent=2) + "\n", encoding="utf-8")
+        return
     image = image_ref(target, source, run_id)
     archive = out / "image.tar"
     out.mkdir(parents=True)

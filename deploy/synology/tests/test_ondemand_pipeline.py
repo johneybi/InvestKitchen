@@ -518,8 +518,8 @@ def test_sudo_verification_checks_noninteractive_execution(installer_source, arg
 
 @pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None,
                     reason="The NAS wrappers require a POSIX shell")
-@pytest.mark.parametrize("action", ("status", "poll"))
-def test_generated_wrappers_reject_all_arguments(tmp_path, action, installer_source):
+@pytest.mark.parametrize("target,action", (("core", "status"), ("core", "poll"), ("clients", "apply")))
+def test_generated_wrappers_reject_all_arguments(tmp_path, target, action, installer_source):
     installer = SYNOL / "install-ondemand-wrappers.sh"
     # Load only the renderer so this test never runs the root installer.
     embedded = installer_source.split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
@@ -528,7 +528,8 @@ def test_generated_wrappers_reject_all_arguments(tmp_path, action, installer_sou
                  and node.name == "wrapper_content")
     namespace = {
         "shlex": shlex,
-        "wrappers": {action: Path(f"/usr/local/sbin/ik-deploy-core-{action}")},
+        "target": target,
+        "wrappers": {action: Path(f"/usr/local/sbin/ik-deploy-{target}-{action}")},
         "trust_checks": "",
         "run_release": "",
     }
@@ -538,7 +539,11 @@ def test_generated_wrappers_reject_all_arguments(tmp_path, action, installer_sou
         "exit 99", "/trusted/python3.11", "/trusted/release-tools", "/private/core.json", action,
     ))
 
-    assert subprocess.run(["sh", str(wrapper)], check=False).returncode == 99
+    assert subprocess.run(["sh", str(wrapper)], input="123\n", text=True, check=False).returncode == 99
+    if action == "apply":
+        for invalid in ("", "0\n", "123; true\n", "1" * 20 + "\n"):
+            result = subprocess.run(["sh", str(wrapper)], input=invalid, text=True, check=False)
+            assert result.returncode == 64
     for arguments in (["--run-id", "1"], [""], ["poll"]):
         result = subprocess.run(["sh", str(wrapper), *arguments], check=False, capture_output=True)
         assert result.returncode == 64

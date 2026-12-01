@@ -7,14 +7,14 @@ on:
       target:
         description: Synology service
         type: choice
-        options: [core]
+        options: [core, clients]
         required: true
       source_sha:
         description: Reviewed 40-character Git SHA reachable from main
         type: string
         required: true
       rollback_from:
-        description: Verified running Core source SHA
+        description: Verified running source SHA (none for the first clients release)
         type: string
         required: true
 
@@ -58,7 +58,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: docker buildx create --driver docker-container --use
+      - if: inputs.target != 'clients'
+        run: docker buildx create --driver docker-container --use
       - env:
           TARGET: ${{ inputs.target }}
           SOURCE_SHA: ${{ needs.select.outputs.source_sha }}

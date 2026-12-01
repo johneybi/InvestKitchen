@@ -260,6 +260,48 @@ The PR test workflow records the tier and its reasons in the job summary.
 The [release skill](../../skills/investkitchen-release/SKILL.md) gives agents
 the same release entry points and approval boundary.
 
+## Gemini and Codex on-demand releases
+
+The Synology release workflow's `clients` target packages the reviewed source
+for the Gemini HTTP service and the Codex SSH launcher. The NAS applies the
+specified GitHub Actions run ID once. The receiver database, Core containers,
+and personal stores keep their separate deployment and data paths.
+
+For one-time registration, use the existing root-controlled Python and install
+the reviewed release tools in a root-controlled directory. Create a
+root-owned Linux-mode runtime directory with mode `0755`, a `releases` child
+with mode `0755`, and a `control` child with mode `0700` containing a
+mode `0600` `deploy.lock`. Create a separate root-private configuration file
+with the keys `core_config` (absolute path to the installed Core release JSON),
+`operator` (the existing non-root Gemini and Codex account), and
+`runtime_root` (the new runtime directory). Use root for this registration.
+
+```sh
+sh install-ondemand-wrappers.sh --clients --visudo "$VISUDO" \
+  "$OPERATOR" "$PYTHON" "$RELEASE_TOOLS" "$CLIENTS_CONFIG"
+```
+
+The installer grants the chosen operator the argument-free clients status and
+apply commands. Apply reads one numeric run ID from standard input and
+verifies its workflow, actor, protected main history, artifact and rollback
+baseline. Use `rollback_from=none` for the first managed clients release and
+the status's current SHA for subsequent releases. Dispatch on protected main
+and wait for the selected run to succeed.
+
+```sh
+python deploy/synology/ik_release.py status --target clients
+python deploy/synology/ik_release.py apply --target clients --run-id "$RUN_ID"
+```
+
+The existing HTTP unit must run as the configured non-root operator with
+`NoNewPrivileges=yes`. The operator must have read access to the existing Core
+edition database without write access to the database or its directory. The
+controller checks the scoped report and candidate evidence using both client
+surfaces. It checks Gemini's approval route and repeats the read checks against
+the live bindings. It retains the previous launchers and restores them if a
+cutover check fails. If status reports a pending cutover after an interruption,
+reissue the same run ID to restore the verified baseline before retrying.
+
 ## Core preopen edition reader
 
 To enable the preopen tools on the private Core tunnel, set `INVESTKITCHEN_MARKET_EDITION_READ=enabled`,
