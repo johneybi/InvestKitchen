@@ -151,6 +151,96 @@ fallback without Docker/root access:
 The wrapper runs Synology Python 3.10 against a pinned InvestKitchen source tree
 and the live state root. Pending previews are private, one-shot, and stale-checked.
 
+## On-demand Core releases
+
+The workstation CLI starts the existing Synology release workflow on demand.
+After GitHub packages a successful Core run, the workstation calls the fixed NAS
+poll command once. The NAS deployment controller still checks protected main,
+the trusted actor, the package and image digests, Core preflight, and readiness.
+It restores the retained version if cutover fails. Leave any existing scheduled
+Core release poll disabled when using this mode.
+
+### One-time NAS setup
+
+1. Stage the reviewed `deploy/synology` release tools outside a writable
+   checkout in a root-owned directory. Use physical paths with root-owned
+   ancestors and Linux permissions. The installer rejects symlinks, writable
+   ancestors, and DSM ACLs on the privileged paths it validates. Use a
+   root-controlled Python 3.11 or newer, Docker CLI and Compose installation.
+   Keep the Core config, token and control directory private to root. Adopt the
+   existing Core through the root deployment controller if it has no verified
+   baseline. This initializes the private control files and deployment lock.
+2. To allow ordinary NAS accounts to read a status snapshot directly, create a
+   dedicated root-owned, traversable directory with mode `0755` and no group
+   or other write access. Keep it separate from the release tools, secret,
+   configuration, and control directories. Set the optional `status_file`
+   in the existing Core JSON config to an unused absolute filename in that
+   directory, for example `/volume1/investkitchen-status/core.json`. The
+   controller creates and atomically updates the root-owned `0644` JSON.
+   It contains source SHAs, a relative bundle identifier, run ID, timestamp,
+   and fixed result codes. A status query initializes or refreshes the
+   snapshot from the private state.
+3. As the NAS administrator, install and verify the fixed commands for the
+   intended non-root local SSH account. The active sudoers configuration must
+   include `/etc/sudoers.d`. Substitute the actual canonical Python,
+   release tools directory, and Core config paths.
+
+   ```sh
+   sudo sh /volume1/investkitchen-admin/release-tools/install-ondemand-wrappers.sh \
+     core-operator /path/to/python3.11 \
+     /volume1/investkitchen-admin/release-tools /volume1/investkitchen-admin/core.json
+
+   sudo sh /volume1/investkitchen-admin/release-tools/install-ondemand-wrappers.sh \
+     --verify core-operator /path/to/python3.11 \
+     /volume1/investkitchen-admin/release-tools /volume1/investkitchen-admin/core.json
+   ```
+
+   The installer checks the sudoers rule with `visudo` and verifies that the
+   operator can query status without a password. The two `NOPASSWD` commands
+   are `/usr/local/sbin/ik-deploy-core-status` and
+   `/usr/local/sbin/ik-deploy-core-poll`, each with zero arguments.
+   Operational recovery, explicit run selection, and environment transitions
+   remain root operator procedures.
+
+### Workstation release commands
+
+Authenticate `gh` as a release operator. Configure a private SSH alias for the
+designated NAS account and verify its host key. Pass `--repo OWNER/REPO` and
+`--nas SSH_ALIAS` before the subcommand, or set `IK_RELEASE_REPO` and
+`IK_RELEASE_NAS`. With those variables set, run from the repository root.
+
+```sh
+python deploy/synology/ik_release.py tier docs/example.md
+python deploy/synology/ik_release.py tier --pr 123
+python deploy/synology/ik_release.py status
+python deploy/synology/ik_release.py ship 123 --dry-run
+python deploy/synology/ik_release.py ship 123
+python deploy/synology/ik_release.py apply --run-id 456
+```
+
+- **Tier 1** allows a same-repository PR into protected `main` when all changed
+  paths match the [allowlist](release_tier.py). `ship` waits for hosted PR CI
+  and merges the verified PR head. It checks the merged range from the running
+  NAS SHA, waits for main CI and packaging, and verifies the SHA and release run
+  after one NAS poll.
+- **Tier 2** covers unlisted paths, including deployment, CI, security, write
+  approval, and persistence changes. Incomplete change listings also block
+  autonomous release. Review and merge Tier 2 changes manually and dispatch the
+  existing Core workflow as the approved operator with the reviewed
+  `source_sha` and the observed `rollback_from`. Use `apply --run-id` only
+  for a successful, approved workflow run. The NAS independently validates its
+  authorization and artifact.
+- The NAS selects the next eligible approved transition under its existing
+  deployment lock. Keep one intended Core release staged at a time. If the
+  poll selects another approved run, the CLI reports the observed state and
+  exits. A pending cutover or recorded retry requires operator review. After
+  a failed or interrupted command, check the PR, workflow and NAS status
+  before taking another action.
+
+The PR test workflow records the tier and its reasons in the job summary.
+The [release skill](../../skills/investkitchen-release/SKILL.md) gives agents
+the same release entry points and approval boundary.
+
 ## Core preopen edition reader
 
 To enable the preopen tools on the private Core tunnel, set `INVESTKITCHEN_MARKET_EDITION_READ=enabled`,
