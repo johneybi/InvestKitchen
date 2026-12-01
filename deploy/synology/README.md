@@ -164,12 +164,23 @@ Core release poll disabled when using this mode.
 
 1. Stage the reviewed `deploy/synology` release tools outside a writable
    checkout in a root-owned directory. Use physical paths with root-owned
-   ancestors and Linux permissions. The installer rejects symlinks, writable
-   ancestors, and DSM ACLs on the privileged paths it validates. Use a
-   root-controlled Python 3.11 or newer, Docker CLI and Compose installation.
-   Keep the Core config, token and control directory private to root. Adopt the
+   ancestors and Linux permissions. Use a root-controlled Python 3.10 or newer,
+   Docker CLI and Compose installation. The installer checks the full symlink
+   chain for the Docker CLI, sudo and the sudoers validator, then uses the
+   checked executable paths. Keep the Core config, Compose env file, token
+   and control directory private to root. Place a root-owned `0600` copy of
+   the Compose env file outside writable shares if needed. Adopt the
    existing Core through the root deployment controller if it has no verified
    baseline. This initializes the private control files and deployment lock.
+   On DSM, if the Core data root is under an ACL-managed share, set
+   `core_data_owner_uid` in the private Core config to the numeric UID of the
+   existing Core data owner. The installer checks physical data paths and limits
+   writes to the approved owner, host administrators, root and the DSM
+   Container Manager service. The share ancestors above the Core data root
+   must be root-owned and allow writes only to these host authorities apart
+   from the data owner. This setting keeps the existing ownership and DSM ACLs
+   in place. Store the Compose env file and privileged control files separately
+   from the data tree.
 2. To allow ordinary NAS accounts to read a status snapshot directly, create a
    dedicated root-owned, traversable directory with mode `0755` and no group
    or other write access. Keep it separate from the release tools, secret,
@@ -187,11 +198,11 @@ Core release poll disabled when using this mode.
 
    ```sh
    sudo sh /volume1/investkitchen-admin/release-tools/install-ondemand-wrappers.sh \
-     core-operator /path/to/python3.11 \
+     core-operator /path/to/python3.10 \
      /volume1/investkitchen-admin/release-tools /volume1/investkitchen-admin/core.json
 
    sudo sh /volume1/investkitchen-admin/release-tools/install-ondemand-wrappers.sh \
-     --verify core-operator /path/to/python3.11 \
+     --verify core-operator /path/to/python3.10 \
      /volume1/investkitchen-admin/release-tools /volume1/investkitchen-admin/core.json
    ```
 

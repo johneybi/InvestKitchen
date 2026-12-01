@@ -1,6 +1,7 @@
 """Pull and activate an approved InvestKitchen release on a Synology host."""
 
 import argparse
+import errno
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -147,7 +148,13 @@ def check_status_directory(info):
 
 
 def check_status_acl(fd, path, dsm):
-    require(not any("acl" in attribute.lower() for attribute in os.listxattr(fd)),
+    try:
+        attributes = os.listxattr(fd)
+    except OSError as error:
+        if not dsm or error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise
+        attributes = ()
+    require(not any("acl" in attribute.lower() for attribute in attributes),
             "public status requires paths without extended ACLs")
     if dsm:
         try:
@@ -784,7 +791,7 @@ def execute_command(deployment, args):
                             allow_core_draft_env=args.allow_core_draft_env)
 
 
-def main():
+def main(*, validate_config=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("command", choices=("poll", "adopt", "retry", "rollback", "status"))
@@ -802,6 +809,8 @@ def main():
         require(os.geteuid() == 0, "run the deployment command as root")
         config = json.loads(private(args.config).read_text(encoding="utf-8"))
         require(isinstance(config, dict), "deployment configuration must be a JSON object")
+        if validate_config is not None:
+            validate_config(config)
         root = private(Path(config["control_dir"]), directory=True)
         status_file = configured_status_path(config, args.config)
         with locked(root) as lock_fd:

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run as NAS root from the reviewed release tools. Use physical paths, e.g.
-# /volume1/@appstore/Python3.11/usr/bin/python3.11,
+# /volume1/investkitchen-admin/python/bin/python3.10,
 # /volume1/investkitchen-admin/release-tools, and
 # /volume1/investkitchen-admin/core.json (examples only).
 # Use root-owned paths on a local filesystem without DSM ACLs or non-root
@@ -94,7 +94,6 @@ exit 1
 exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/root \
     /bin/sh -c "$launcher" ik-install "$2" "$launcher" "$action" "$visudo" "$@" <<'PYTHON'
 import fcntl
-import pwd
 import shlex
 import signal
 import tempfile
@@ -104,7 +103,9 @@ from contextlib import contextmanager
 # are checked every time. Only the existing release CLI performs operations.
 trust_checks = '''\
 import json
+import errno
 import os
+import pwd
 import re
 import stat
 import subprocess
@@ -118,24 +119,50 @@ def require(condition, message):
         raise ValueError(message)
 
 
-@cache
-def trusted(path, directory=False):
-    require(isinstance(path, str) and path.startswith("/") and not path.startswith("//"),
+def canonical_path(path):
+    require(isinstance(path, str) and path.startswith("/") and not path.startswith("//") and "\\0" not in path,
             "Expected an absolute path")
     item = Path(path)
     require(str(item) == path and ".." not in item.parts, "Expected a canonical path")
+    return item
+
+
+def is_dsm():
+    return Path("/etc.defaults/VERSION").exists() or Path("/usr/syno").is_dir()
+
+
+def path_attributes(item):
+    try:
+        return os.listxattr(item, follow_symlinks=False)
+    except OSError as error:
+        if not is_dsm() or error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise
+        # DSM is still checked with its own ACL reader below.
+        return ()
+
+
+def dsm_acl(item):
+    return subprocess.run(["/usr/syno/bin/synoacltool", "-get", str(item)], timeout=5,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def linux_mode(result):
+    return re.fullmatch(r"[(]synoacltool[.]c, [0-9]+[)]It's Linux mode\\n?", result.stdout)
+
+
+@cache
+def trusted(path, directory=False):
+    item = canonical_path(path)
     if item != item.parent:
         trusted(str(item.parent), directory=True)
     info = item.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     require(kind(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
             f"Unsafe ownership, permissions or file type: {item}")
-    require(not any("acl" in name.lower() for name in os.listxattr(item, follow_symlinks=False)),
+    require(not any("acl" in name.lower() for name in path_attributes(item)),
             f"Extended ACL present: {item}")
-    if Path("/etc.defaults/VERSION").exists() or Path("/usr/syno").is_dir():
-        acl = subprocess.run(["/usr/syno/bin/synoacltool", "-get", path],
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        require(re.fullmatch(r"[(]synoacltool[.]c, [0-9]+[)]It's Linux mode\\n?", acl.stdout),
+    if is_dsm():
+        require(linux_mode(dsm_acl(item)),
                 f"DSM did not confirm Linux permissions: {item}")
     return info
 
@@ -149,7 +176,7 @@ def private(path, directory=False):
 def trusted_system_path(path, directory=False):
     # Inspect every directory traversed by an OS symlink, including links
     # that ultimately resolve to a trusted file via an unsafe intermediate.
-    remaining = Path(path).parts[1:]
+    remaining = canonical_path(path).parts[1:]
     current = Path("/")
     links = 0
     while remaining:
@@ -159,15 +186,78 @@ def trusted_system_path(path, directory=False):
             current = current.parent
             continue
         item = current / component
-        if item.is_symlink():
+        info = item.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            require(info.st_uid == 0, f"System symlink must be root-owned: {item}")
             links += 1
             require(links <= 40, f"Too many system symlinks: {path}")
             target = current / os.readlink(item)
+            require(target.anchor == "/", f"Invalid system symlink target: {item}")
             remaining = [*target.parts[1:], *remaining]
             current = Path("/")
         else:
             current = item
     trusted(str(current), directory=directory)
+    return str(current)
+
+
+def trusted_executable(path):
+    executable = trusted_system_path(path)
+    require(os.access(executable, os.X_OK), f"Required executable is unavailable: {path}")
+    return executable
+
+
+def check_data_acl(item, acl, owner_name):
+    lines = acl.stdout.splitlines()
+    require(acl.returncode == 0 and len(lines) > 4 and lines[0].strip() == "ACL version: 1"
+            and lines[1].startswith("Archive: ") and lines[2].startswith("Owner: [")
+            and re.fullmatch(r"-+", lines[3].strip()), f"Unrecognized DSM data ACL: {item}")
+    permissions = "".join(f"[{letter}-]" for letter in "rwxpdDaARWcCo")
+    for index, line in enumerate(lines[4:]):
+        entry = re.fullmatch(
+            rf"\\s*\\[{index}\\]\\s+(user|group|owner|everyone):([^:]*):(allow|deny):"
+            rf"({permissions}):[f-][d-][i-][n-]\\s+\\(level:[0-9]+\\)\\s*", line,
+        )
+        require(entry, f"Unrecognized DSM data ACL entry: {item}")
+        kind, principal, action, access = entry.groups()
+        require(bool(principal) == (kind in ("user", "group")), f"Invalid DSM ACL principal: {item}")
+        writer = (kind == "owner" or (kind, principal) in {
+            ("group", "administrators"), ("user", "root"), ("user", "ContainerManager"),
+            ("user", owner_name),
+        })
+        require(action == "deny" or not set(access).difference("rxaRc-") or writer,
+                f"Unapproved write access to Core data: {item}")
+
+
+def check_data_directory(item, allowed_uids, owner_name):
+    info = item.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid in allowed_uids,
+            f"Unsafe owner or file type for Core data: {item}")
+    attributes = path_attributes(item)
+    acl = dsm_acl(item)
+    if linux_mode(acl):
+        require(not info.st_mode & 0o022 and not any("acl" in name.lower() for name in attributes),
+                f"Unsafe Linux permissions for Core data: {item}")
+    else:
+        require(not any("acl" in name.lower() and name not in ("system.syno_acl_self", "system.syno_acl_inherit")
+                        for name in attributes), f"Unexpected extended ACL on Core data: {item}")
+        check_data_acl(item, acl, owner_name)
+
+
+def check_core_data(root, owner_uid):
+    if owner_uid is None:
+        trusted(root, directory=True)
+        return
+    require(is_dsm() and type(owner_uid) is int and owner_uid > 0,
+            "core_data_owner_uid requires DSM and a positive local user ID")
+    owner_name = pwd.getpwuid(owner_uid).pw_name
+    root = canonical_path(root)
+    require(root != Path("/"), "Core data root must be a dedicated directory")
+    # Above the data root, only root and DSM system principals can replace paths.
+    for parent in reversed(root.parents):
+        check_data_directory(parent, {0}, "root")
+    for relative in (".", "runtime-data", "runtime-data/personal", "runtime-data/state", "secrets"):
+        check_data_directory(root / relative, {0, owner_uid}, owner_name)
 
 
 def check_system_commands():
@@ -182,15 +272,15 @@ def check_system_commands():
         for directory in search:
             candidate = directory / command
             if os.path.lexists(candidate):
-                trusted_system_path(str(candidate))
-                if os.access(candidate, os.X_OK):
+                executable = trusted_system_path(str(candidate))
+                if os.access(executable, os.X_OK):
                     break
         else:
             raise ValueError(f"Missing required Core shell command: {command}")
 
 
-def check_release(python, release_dir, config_path):
-    require(sys.version_info >= (3, 11), "Python 3.11 or newer is required")
+def check_entrypoints(python, release_dir, config_path):
+    require(sys.version_info >= (3, 10), "Python 3.10 or newer is required")
     trusted(python)
     trusted(release_dir, directory=True)
     for name in ("deploy-release.py", "release_common.py", "release_github.py",
@@ -198,15 +288,16 @@ def check_release(python, release_dir, config_path):
         trusted(str(Path(release_dir) / name))
 
     private(config_path)
-    config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+
+
+def validate_config(config):
     require(isinstance(config, dict) and config.get("target") == "core",
             "Expected a Core release configuration")
     private(config["control_dir"], directory=True)
     private(config["token_file"])
-    trusted(config["env_file"])
-    trusted(config["core_root"], directory=True)
-    trusted(config["docker"])
-    require(os.access(config["docker"], os.X_OK), "Docker CLI is not executable")
+    private(config["env_file"])
+    check_core_data(config["core_root"], config.get("core_data_owner_uid"))
+    config["docker"] = trusted_executable(config["docker"])
     trusted(os.environ["HOME"], directory=True)
     check_system_commands()
 
@@ -224,7 +315,7 @@ run_release = '''\
 from types import ModuleType
 
 python, release_dir, config_path, operation = sys.argv[1:]
-check_release(python, release_dir, config_path)
+check_entrypoints(python, release_dir, config_path)
 directory = Path(release_dir)
 # Load only these reviewed source files. Isolated Python keeps the caller's
 # environment, user packages and local bytecode off the import path.
@@ -237,10 +328,11 @@ for name in ("release_common", "release_github"):
 source = directory / "deploy-release.py"
 program = compile(source.read_bytes(), str(source), "exec")
 sys.argv[:] = [str(source), config_path, operation]
-exec(program, {"__name__": "__main__", "__file__": str(source)})
+controller = {"__name__": "_release_controller", "__file__": str(source)}
+exec(program, controller)
+controller["main"](validate_config=validate_config)
 '''
 
-sudo = "/usr/bin/sudo"
 sudoers = "/etc/sudoers"
 policy = Path("/etc/sudoers.d/investkitchen-deploy-core")
 wrappers = {operation: Path(f"/usr/local/sbin/ik-deploy-core-{operation}")
@@ -273,7 +365,7 @@ def run(*args):
                           stderr=subprocess.STDOUT, text=True)
 
 
-def check_policy(operator, visudo):
+def check_policy(operator, sudo, visudo):
     result = run(visudo, "-cf", sudoers)
     require(result.returncode == 0 and f"{policy}: parsed OK" in result.stdout.splitlines(),
             "Full sudoers configuration failed validation or omitted the Core rule")
@@ -343,10 +435,9 @@ def install(action, operator, launcher, python, release_dir, config_path, visudo
     require(len(local) == 1 and int(local[0][2]) > 0
             and pwd.getpwnam(operator).pw_uid == int(local[0][2]),
             "Operator must be an existing non-root local account")
-    check_release(python, release_dir, config_path)
-    for executable in (sudo, visudo):
-        trusted(executable)
-        require(os.access(executable, os.X_OK), f"Required executable is unavailable: {executable}")
+    check_entrypoints(python, release_dir, config_path)
+    validate_config(json.loads(Path(config_path).read_text(encoding="utf-8")))
+    sudo, visudo = trusted_executable("/usr/bin/sudo"), trusted_executable(visudo)
     trusted(sudoers)
     trusted(str(policy.parent), directory=True)
     sbin = wrappers["status"].parent
@@ -363,7 +454,7 @@ def install(action, operator, launcher, python, release_dir, config_path, visudo
         if action == "verify" or have_policy:
             require(have_policy and not missing, "The Core wrapper installation is incomplete")
             require(run(visudo, "-cf", str(policy)).returncode == 0, "Invalid installed Core rule")
-            check_policy(operator, visudo)
+            check_policy(operator, sudo, visudo)
             return
 
         require(run(visudo, "-cf", sudoers).returncode == 0, "Existing sudoers configuration is invalid")
@@ -383,7 +474,7 @@ def install(action, operator, launcher, python, release_dir, config_path, visudo
             try:
                 publish(candidate, policy)
                 sync_directory(policy.parent)
-                check_policy(operator, visudo)
+                check_policy(operator, sudo, visudo)
             except BaseException:
                 if os.path.lexists(policy) and os.path.samestat(info, policy.lstat()):
                     policy.unlink()
@@ -401,7 +492,7 @@ for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
 launcher, action, visudo, operator, python, release_dir, config_path = sys.argv[1:]
 try:
     install(action, operator, launcher, python, release_dir, config_path, visudo)
-except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
     sys.exit(f"Core wrapper {action} failed: {error}")
 print("Core on-demand wrappers verified.")
 PYTHON

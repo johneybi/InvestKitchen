@@ -1,13 +1,16 @@
 """Regression coverage for the Core on-demand release workflow."""
 
 import ast
+import errno
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -316,14 +319,161 @@ def test_status_preserves_the_public_phase_and_timestamp(release_services, capsy
     assert status["updated_at"] == "2026-01-01T12:00:00+00:00"
 
 
+@pytest.fixture
+def installer_source():
+    return (SYNOL / "install-ondemand-wrappers.sh").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def installer_namespace(installer_source):
+    embedded = installer_source.split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
+    trust, = (node.value for node in ast.parse(embedded).body
+              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id == "trust_checks")
+    namespace = {}
+    exec(ast.literal_eval(trust), namespace)
+    return namespace
+
+
+@pytest.fixture
+def installer_trust(installer_namespace, tmp_path, monkeypatch):
+    namespace = installer_namespace
+    original_lstat = Path.lstat
+    owners = {}
+
+    def lstat(path):
+        values = list(original_lstat(path))
+        # Exercise the same policy without requiring a privileged pytest user.
+        values[4] = owners.get(path, 0)
+        if path in tmp_path.parents:
+            values[0] &= ~0o022
+        return os.stat_result(values)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setitem(namespace, "is_dsm", lambda: False)
+    monkeypatch.setitem(namespace, "path_attributes", lambda path: ())
+    return namespace, owners
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX path permissions")
+def test_system_executables_use_only_the_validated_absolute_target(installer_trust, tmp_path):
+    trust, _ = installer_trust
+    directory = tmp_path / "system"
+    directory.mkdir()
+    target = directory / "docker"
+    target.touch(mode=0o755)
+    intermediate = tmp_path / "manager"
+    intermediate.symlink_to(directory)
+    entry = tmp_path / "docker"
+    entry.symlink_to("manager/docker")
+    assert trust["trusted_executable"](str(entry)) == str(target)
+    with pytest.raises(ValueError, match="absolute"):
+        trust["trusted_executable"]("docker")
+    directory.chmod(0o777)
+    trust["trusted"].cache_clear()
+    with pytest.raises(ValueError, match="Unsafe ownership"):
+        trust["trusted_executable"](str(entry))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX path permissions")
+def test_release_environment_requires_root_control(installer_trust, tmp_path):
+    trust, owners = installer_trust
+    env = tmp_path / "release.env"
+    env.touch(mode=0o600)
+    token = tmp_path / "token"
+    token.touch(mode=0o600)
+    tmp_path.chmod(0o700)
+    assert trust["private"](str(env)) is None
+    trust["trusted"].cache_clear()
+    owners[env] = 1026
+    with pytest.raises(ValueError, match="Unsafe ownership"):
+        trust["validate_config"]({
+            "target": "core", "control_dir": str(tmp_path),
+            "token_file": str(token), "env_file": str(env),
+        })
+
+
+DSM_ACL_HEADER = "ACL version: 1 \nArchive: has_ACL,is_support_ACL \nOwner: [root(user)] \n----- \n"
+DSM_ACL_OWNERS = (
+    "\t [0] group:administrators:allow:rwxpdDaARWc--:fd-- (level:0)\n"
+    "\t [1] user:ContainerManager:allow:rwxpdDaARWc--:fd-- (level:0)\n"
+    "\t [2] owner::allow:rwxpdDaARWcCo:fd-- (level:0)\n"
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX path permissions")
+def test_dsm_data_uses_effective_acl_and_pinned_owner(installer_trust, tmp_path, monkeypatch):
+    trust, owners = installer_trust
+    monkeypatch.setitem(trust, "is_dsm", lambda: True)
+    monkeypatch.setattr(trust["pwd"], "getpwuid", lambda uid: SimpleNamespace(pw_name="data-owner"))
+    shared = tmp_path / "docker"
+    root = shared / "core"
+    for directory in (shared, root, root / "runtime-data", root / "runtime-data/personal",
+                      root / "runtime-data/state", root / "secrets"):
+        directory.mkdir()
+        directory.chmod(0o777 if directory in (shared, root) else 0o700)
+        if directory != shared:
+            owners[directory] = 1026
+
+    def acl(item):
+        if item not in (shared, root):
+            return SimpleNamespace(returncode=255, stdout="(synoacltool.c, 596)It's Linux mode\n")
+        owner = "\t [4] user:data-owner:allow:rwxpdDaARWcCo:---- (level:1)\n" if item == root else ""
+        return SimpleNamespace(returncode=0, stdout=DSM_ACL_HEADER + DSM_ACL_OWNERS + public + owner)
+
+    monkeypatch.setitem(trust, "dsm_acl", acl)
+    public = "\t [3] everyone::allow:r-x---a-R-c--:fd-- (level:0)\n"
+    trust["check_core_data"](str(root), 1026)
+    with pytest.raises(ValueError, match="Unsafe owner"):
+        trust["check_core_data"](str(root), 1027)
+    public = "\t [3] everyone::allow:rwx---a-R-c--:fd-- (level:0)\n"
+    with pytest.raises(ValueError, match="Unapproved write access"):
+        trust["check_core_data"](str(root), 1026)
+    public = "unrecognized ACL output\n"
+    with pytest.raises(ValueError, match="Unrecognized DSM"):
+        trust["check_core_data"](str(root), 1026)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX path permissions")
+def test_installer_xattr_fallback_requires_dsm_acl_verification(installer_namespace, monkeypatch):
+    namespace = installer_namespace
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "unsupported")
+
+    monkeypatch.setattr(os, "listxattr", unsupported)
+    monkeypatch.setitem(namespace, "is_dsm", lambda: True)
+    monkeypatch.setitem(namespace, "dsm_acl", lambda path: SimpleNamespace(stdout="unknown"))
+    with pytest.raises(ValueError, match="DSM did not confirm"):
+        namespace["trusted"]("/", directory=True)
+    monkeypatch.setitem(namespace, "is_dsm", lambda: False)
+    with pytest.raises(OSError, match="unsupported"):
+        namespace["trusted"]("/", directory=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None,
+                    reason="The NAS installer requires a POSIX shell")
+@pytest.mark.parametrize("options, expected", [
+    ((), "install /usr/sbin/visudo"),
+    (("--verify", "--visudo", "/usr/local/sbin/ik-visudo"), "verify /usr/local/sbin/ik-visudo"),
+])
+def test_installer_selects_validator(installer_source, options, expected):
+    parser = installer_source.split("# The installer and the generated wrappers", 1)[0]
+    parser += '\nprintf "%s %s\\n" "$action" "$visudo"\n'
+    result = subprocess.run(
+        ["sh", "-s", "--", *options, "operator", "/python", "/release", "/config"],
+        input=parser, text=True, capture_output=True, check=True,
+    )
+    assert result.stdout.strip() == expected
+
+
 @pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None,
                     reason="The NAS wrappers require a POSIX shell")
 @pytest.mark.parametrize("action", ("status", "poll"))
-def test_generated_wrappers_reject_all_arguments(tmp_path, action):
+def test_generated_wrappers_reject_all_arguments(tmp_path, action, installer_source):
     installer = SYNOL / "install-ondemand-wrappers.sh"
-    script = installer.read_text(encoding="utf-8")
     # Load only the renderer so this test never runs the root installer.
-    embedded = script.split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
+    embedded = installer_source.split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
     functions = ast.parse(embedded).body
     renderer, = (node for node in functions if isinstance(node, ast.FunctionDef)
                  and node.name == "wrapper_content")

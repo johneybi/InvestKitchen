@@ -1,5 +1,7 @@
 """Exercise the actual release CLI using synthetic GitHub data and a Docker CLI double."""
 
+import errno
+from hashlib import sha256
 import importlib.util
 import json
 import os
@@ -7,6 +9,7 @@ from pathlib import Path
 import shutil
 import stat
 import sys
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
@@ -26,6 +29,40 @@ BASE = "1" * 40
 NEXT = "2" * 40
 CONTROLLER = "3" * 40
 FINAL = "4" * 40
+
+
+def test_release_digest_matches_sha256_across_chunks(tmp_path):
+    payload = b"a" * (1 << 20) + b"b" * (1 << 20) + b"last chunk"
+    archive = tmp_path / "archive"
+    archive.write_bytes(payload)
+    assert digest(archive) == sha256(payload).hexdigest()
+
+
+@pytest.mark.parametrize("filesystem_error", [errno.ENOTSUP, errno.EACCES])
+def test_public_status_xattr_errors_require_independent_dsm_check(monkeypatch, filesystem_error):
+    def get_attributes(fd):
+        raise OSError(filesystem_error, "xattr unavailable")
+
+    monkeypatch.setattr(cli.os, "listxattr", get_attributes)
+    with pytest.raises(OSError, match="xattr unavailable"):
+        cli.check_status_acl(0, Path("/"), False)
+    calls = []
+
+    def dsm_acl(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(stdout="(synoacltool.c, 596)It's Linux mode\n")
+
+    monkeypatch.setattr(cli.subprocess, "run", dsm_acl)
+    if filesystem_error == errno.ENOTSUP:
+        cli.check_status_acl(0, Path("/"), True)
+        assert calls == [["/usr/syno/bin/synoacltool", "-get", "/"]]
+        monkeypatch.setattr(cli.subprocess, "run", lambda *args, **kw: SimpleNamespace(stdout="unknown"))
+        with pytest.raises(cli.ReleaseError, match="DSM paths"):
+            cli.check_status_acl(0, Path("/"), True)
+    else:
+        with pytest.raises(OSError, match="xattr unavailable"):
+            cli.check_status_acl(0, Path("/"), True)
+        assert not calls
 
 
 class Actions:
