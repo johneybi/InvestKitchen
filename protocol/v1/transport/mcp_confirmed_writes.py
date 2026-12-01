@@ -50,6 +50,8 @@ WRITE_TOOLS = {
     PREVIEW_DRAFT: (SAVE_DRAFT, APPLY_DRAFT),
 }
 APPLY_TOOLS = {apply: preview for preview, (_, apply) in WRITE_TOOLS.items()}
+DIRECT_WRITE_TOOLS = {"register_knowledge"}
+UPDATE_TOOLS = WRITE_TOOLS.keys() | DIRECT_WRITE_TOOLS
 COOKIE = "__Host-investkitchen-review"
 
 
@@ -63,6 +65,7 @@ class WriteGrant(BaseModel):
     portfolio_scope: tuple[str, ...] = ()
     strategy_draft_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
     expires_at: datetime
+    knowledge_registration: Literal["browser_review", "append_only"] = "browser_review"
 
     @field_validator("expires_at")
     @classmethod
@@ -96,6 +99,7 @@ class ConfirmedWriteConfig(BaseModel):
 
     authelia_authz_url: str
     authelia_cookie_name: str = Field(default="authelia_session", pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    approval_mode: Literal["approve_then_apply", "approve_and_apply"] = "approve_then_apply"
     plan_preview_ttl_seconds: int = Field(default=DEFAULT_PLAN_PREVIEW_TTL_SECONDS, strict=True,
                                           ge=60, le=MAX_PLAN_PREVIEW_TTL_SECONDS)
     grants: tuple[WriteGrant, ...] = Field(min_length=1)
@@ -212,6 +216,23 @@ class ConfirmedWriteSurface:
                 return grant
         raise ReadSurfaceError("Write authorization required")
 
+    def authorization_status(self, token: AccessToken | None) -> dict[str, Any]:
+        if (token is None or token.resource != self.resource.resource_url or READ_SCOPE not in token.scopes
+                or token.expires_at is None or token.expires_at <= self.clock()
+                or self.resource.grant_for(token.subject, token.client_id) is None):
+            raise ReadSurfaceError("Authentication required")
+        grant = next((item for item in self.config.grants if item.identity == (token.subject, token.client_id)), None)
+        if grant is None:
+            return {"status": "not_granted"}
+        expires = grant.expires_at.isoformat()
+        if grant.expires_at.timestamp() <= self.clock():
+            return {"status": "grant_expired", "expires_at": expires}
+        if WRITE_SCOPE not in token.scopes:
+            return {"status": "oauth_scope_missing", "required_scope": WRITE_SCOPE}
+        return {"status": "available" if self.names(grant) else "backend_unavailable",
+                "approval_mode": self.config.approval_mode, "knowledge_registration": grant.knowledge_registration,
+                "expires_at": expires}
+
     def names(self, grant: WriteGrant) -> set[str]:
         _, router = self.backends[grant.identity]
         names = set()
@@ -221,6 +242,9 @@ class ConfirmedWriteSurface:
                 names.update([preview, apply])
         if grant.identity in self.strategy_drafts:
             names.update([PREVIEW_DRAFT, APPLY_DRAFT])
+        if (grant.knowledge_registration == "append_only" and "knowledge.commit" in grant.permissions
+                and "register_knowledge" in ready):
+            names.add("register_knowledge")
         return names
 
     def list_tools(self, token: AccessToken | None) -> list[dict[str, Any]]:
@@ -230,15 +254,22 @@ class ConfirmedWriteSurface:
             return []
         _, router = self.backends[grant.identity]
         return [{"name": name,
-                 "description": (DRAFT_TOOLS.get(name) or router.tools[name])["description"] + (
-                     " Open approval_url and review the exact change in the authenticated NAS browser before apply."
-                     if name in WRITE_TOOLS else
-                     " Requires the separate NAS browser approval; confirmation text alone cannot authorize this call."),
+                 "description": (DRAFT_TOOLS.get(name) or router.tools[name])["description"] + self._approval_guidance(name),
                  "inputSchema": copy.deepcopy(self._input_schema(router, name)),
                  "annotations": {"readOnlyHint": name in WRITE_TOOLS,
                                  "destructiveHint": name in APPLY_TOOLS,
                                  "idempotentHint": False, "openWorldHint": False}}
                 for name in sorted(self.names(grant))]
+
+    def _approval_guidance(self, name):
+        if name in DIRECT_WRITE_TOOLS:
+            return " This append-only action requires the standing server grant."
+        if (self.config.approval_mode == "approve_and_apply"
+                and name not in {PREVIEW_DRAFT, APPLY_DRAFT}):
+            if name in WRITE_TOOLS:
+                return " The user reviews approval_url and the browser applies the exact approved change."
+            return " After browser approval, this returns the stored result without applying the change again."
+        return " Requires independent authenticated browser approval before the exact change can be applied."
 
     @staticmethod
     def _input_schema(router, name):
@@ -254,8 +285,9 @@ class ConfirmedWriteSurface:
 
     def _prune(self):
         for ticket, pending in list(self.pending.items()):
-            if pending["expires"] <= self.clock():
-                self._discard(pending)
+            if pending.get("receipt_expires", pending["expires"]) <= self.clock():
+                if "result" not in pending:
+                    self._discard(pending)
                 del self.pending[ticket]
         for sid, session in list(self.sessions.items()):
             if session["expires"] <= self.clock():
@@ -273,6 +305,8 @@ class ConfirmedWriteSurface:
             except ValidationError:
                 raise ReadSurfaceError("Invalid tool arguments") from None
             arguments = copy.deepcopy(arguments)
+            if name in DIRECT_WRITE_TOOLS:
+                return router.call_tool(name, arguments)
             if name in WRITE_TOOLS:
                 if len(self.pending) >= self.max_pending:
                     raise ReadSurfaceError("Pending review limit reached")
@@ -309,10 +343,13 @@ class ConfirmedWriteSurface:
                     except (KeyError, TypeError, ValueError, AttributeError):
                         gateway.connector_discard(preview_id)
                         raise ReadSurfaceError("Exact write review expiry unavailable") from None
+                approval_mode = "approve_then_apply" if name == PREVIEW_DRAFT else self.config.approval_mode
                 self.pending[ticket] = {
                     "identity": grant.identity, "preview_id": preview_id,
                     "apply": WRITE_TOOLS[name][1], "confirmation": result["confirmation"],
                     "review": copy.deepcopy(review) if name == PREVIEW_DRAFT else review,
+                    "approval_mode": approval_mode,
+                    "recovery": copy.deepcopy(result.get("recovery")),
                     "expires": expires,
                     "state": "awaiting_approval", "browser_session": None,
                 }
@@ -320,15 +357,19 @@ class ConfirmedWriteSurface:
                         "approval_state": "awaiting_authenticated_browser_approval",
                         "approval_requirement": {"method": "separate_authenticated_browser_review",
                                                  "approval_url_required": True,
+                                                 "on_approval": ("apply_exact_change" if approval_mode == "approve_and_apply"
+                                                                 else "await_client_apply"),
                                                  "model_may_approve": False}}
             pending = next((p for p in self.pending.values() if not p.get("tunnel_draft") and p["identity"] == grant.identity
                             and p["preview_id"] == arguments["preview_id"] and p["apply"] == name), None)
             if pending is None:
                 raise ReadSurfaceError("Preview not found or expired")
-            if pending["state"] != "approved":
-                raise ReadSurfaceError("Authenticated browser approval required")
             if not secrets.compare_digest(arguments["confirmation"], pending["confirmation"]):
                 raise ReadSurfaceError("Confirmation mismatch")
+            if pending.get("approval_mode") == "approve_and_apply" and "result" in pending:
+                return {**copy.deepcopy(pending["result"]), "retrieved_from_browser_result": True}
+            if pending["state"] != "approved":
+                raise ReadSurfaceError("Authenticated browser approval required")
             pending["state"] = "consumed"
             try:
                 if name == APPLY_DRAFT:
@@ -342,6 +383,37 @@ class ConfirmedWriteSurface:
                 return result
             finally:
                 self._discard(pending)
+
+    def _apply_in_browser(self, pending):
+        _, router = self.backends[pending["identity"]]
+        pending["state"] = "consumed"
+        try:
+            result = router.call_tool(pending["apply"], {"preview_id": pending["preview_id"],
+                                                        "confirmation": pending["confirmation"]})
+            pending["state"] = "applied" if result.get("status") == "applied" else "failed"
+        except Exception:
+            pending["state"] = "outcome_unknown"
+            result = {"status": "outcome_unknown", "preview_id": pending["preview_id"],
+                      "retry_apply_safe": False, "recovery": copy.deepcopy(pending["recovery"])}
+        pending["result"] = copy.deepcopy(result)
+        pending["receipt_expires"] = self.clock() + 600
+        try:
+            self._discard(pending)
+        except Exception:
+            # Pending approval was consumed before applying the change.
+            pass
+        return self._browser_result(pending)
+
+    def _browser_result(self, pending):
+        result = pending["result"]
+        if pending["state"] == "applied":
+            message = ("저장했고 재조회로 확인했습니다." if result.get("read_back", {}).get("matches") is True
+                       else "저장은 적용됐습니다. 재조회 검증은 아직 완료되지 않았습니다.")
+        elif pending["state"] == "outcome_unknown":
+            message = "적용 여부를 확정할 수 없습니다. 같은 변경을 다시 적용하지 말고 정본 조회로 확인하세요."
+        else:
+            message = "변경이 적용되지 않았거나 차단됐습니다. 현재 상태와 결과를 확인하세요."
+        return self._html("<p>" + message + "</p><p>대화에서 결과 확인을 요청할 수 있습니다.</p>")
 
     def _audit(self, ticket: str, pending: dict[str, Any], username: str, decision: str):
         self.audit_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -365,7 +437,7 @@ class ConfirmedWriteSurface:
         pending = self.pending.get(ticket)
         if pending is not None and not pending.get("tunnel_draft"):
             grant = next((g for g in self.config.grants if g.identity == pending["identity"]), None)
-            if grant is None or username != grant.browser_username:
+            if grant is None or username != grant.browser_username or grant.expires_at.timestamp() <= self.clock():
                 return None
             return pending
         if self.tunnel_drafts is None or username != self.tunnel_drafts.browser_username:
@@ -425,6 +497,9 @@ class ConfirmedWriteSurface:
                 form = parse_qs(body.decode(), max_num_fields=4, strict_parsing=True)
             except (ValueError, UnicodeError):
                 return self._html("올바르지 않은 승인 요청입니다.", 400)
+        return await anyio.to_thread.run_sync(self._browser_review_locked, request, username, ticket, form)
+
+    def _browser_review_locked(self, request, username, ticket, form):
         with self.lock:
             self._prune()
             try:
@@ -435,6 +510,8 @@ class ConfirmedWriteSurface:
                 return self._html("요청을 찾을 수 없거나 접근 권한이 없습니다.", 404)
             client = "대화" if pending["apply"] == APPLY_DRAFT else "Gemini"
             if pending["state"] != "awaiting_approval":
+                if pending.get("approval_mode") == "approve_and_apply" and "result" in pending:
+                    return self._browser_result(pending)
                 return self._html("이 요청은 이미 처리됐습니다. " + client + "에서 현재 결과를 확인하세요.", 409)
             sid = request.cookies.get(COOKIE, "")
             session = self.sessions.get(sid)
@@ -463,6 +540,8 @@ class ConfirmedWriteSurface:
                     return self._html("변경을 거절했습니다. 저장하지 않았습니다.")
                 if pending["apply"] == APPLY_DRAFT:
                     return self._html("<p>전략 초안을 승인했습니다. 대화에서 이 미리보기를 적용하면 저장됩니다.</p>")
+                if pending.get("approval_mode") == "approve_and_apply":
+                    return self._apply_in_browser(pending)
                 return self._html("<p>변경을 승인했습니다. 아직 저장하지 않았습니다.</p><p>Gemini 대화로 돌아가 이 미리보기의 적용을 요청하세요.</p>")
             if session is None or session["username"] != username:
                 if len(self.sessions) >= self.max_pending * 2:
@@ -474,9 +553,13 @@ class ConfirmedWriteSurface:
             review = html.escape(json.dumps(pending["review"], ensure_ascii=False, indent=2))
             label = {"apply_knowledge_update": "Knowledge 저장·수정", "apply_portfolio_update": "포트폴리오 관측 정보 갱신",
                      "apply_plan_update": "조건부 Plan 생성·교체·종료", APPLY_DRAFT: "개인 전략 초안 저장"}[pending["apply"]]
-            response = self._html('<p>' + label + '</p><p>아래 변경 내용과 대상을 확인하세요. 승인 후 ' + client + '에서 적용해야 저장됩니다.</p>'
+            automatic = pending.get("approval_mode") == "approve_and_apply"
+            notice = ("확인 버튼을 누르면 아래 변경을 승인하고 저장합니다." if automatic
+                      else "승인 후 " + client + "에서 적용해야 저장됩니다.")
+            response = self._html('<p>' + label + '</p><p>아래 변경 내용과 대상을 확인하세요. ' + notice + '</p>'
                                   '<pre>' + review + '</pre><form method="post"><input type="hidden" name="csrf" value="'
-                                  + html.escape(session["csrf"], quote=True) + '"><button name="decision" value="approve">이 변경 승인</button>'
+                                  + html.escape(session["csrf"], quote=True) + '"><button name="decision" value="approve">'
+                                  + ('이 변경 승인하고 저장' if automatic else '이 변경 승인') + '</button>'
                                   '<button name="decision" value="reject">거절</button></form>')
             response.set_cookie(COOKIE, sid, max_age=300, secure=True, httponly=True, samesite="strict", path="/")
             return response

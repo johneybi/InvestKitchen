@@ -177,6 +177,13 @@ Store its approved account bindings outside Git in a private access file readabl
 user. The services share the configured bindings and pending review directory. Core owns the
 saved strategy draft store.
 
+For an existing native HTTP service, retain its exact source, service unit and
+drop-ins as the rollback baseline. Run the candidate's `--check-config` under
+the service identity with the existing arguments, including any opaque-token
+introspection and JSON-string input settings. Verify its existing approval and
+Knowledge registration profiles alongside the separate draft review before
+enabling the Core tools.
+
 For an adopted Core, use `deploy-release.py CONFIG poll --run-id RUN_ID --allow-core-draft-env`
 with the approved release. This permits adding the two strategy draft settings and verifies that
 the retained Compose configuration still renders identically. Preflight the access file in the

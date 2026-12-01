@@ -710,6 +710,12 @@
         "type": "object",
         "required": ["update"],
         "properties": {
+          "target_session_date": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "When session publication is requested, specify the intended KRX session date. Eligible trading-material claims must have this effective date; source published_at remains its actual publication date. This preflight does not publish or authorize a session."
+          },
           "update": {
             "type": "object",
             "oneOf": [

@@ -210,7 +210,9 @@ class _ConnectorWriteCoordinator:
             raise ConnectorWriteRejected("knowledge_update_invalid")
         if "source_material" in update:
             preview, review = prepare_pasted_knowledge_preview(update, self.native_knowledge, allow_corrections=True)
-            return review if preview is None else self._stage_knowledge_preview(preview, source_review=review)
+            return review if preview is None else self._stage_knowledge_preview(
+                preview, source_review=review, target_session_date=payload.get("target_session_date"),
+            )
         generation_id = str(update.get("generation_id") or "")
         if generation_id and any(
             str(row.get("generation_id") or "") == generation_id
@@ -221,13 +223,18 @@ class _ConnectorWriteCoordinator:
             update,
             base_generation_id=self.native_knowledge.latest_generation_id(),
         )
-        return self._stage_knowledge_preview(preview)
+        return self._stage_knowledge_preview(preview, target_session_date=payload.get("target_session_date"))
 
     def _stage_knowledge_preview(
         self, preview: dict[str, Any], *, source_review: dict[str, Any] | None = None,
+        target_session_date: str | None = None,
     ) -> dict[str, Any]:
+        from protocol.v1.runtime.knowledge_session_dates import review_session_dates
+
         review = source_review or {}
         mutation = preview["preview"]
+        request = mutation["canonical_payload"]
+        session_registration = review_session_dates(request, target_session_date)
         preview_id = str(mutation["preview_id"])
         confirmation = f"APPROVE KNOWLEDGE UPDATE {str(mutation['payload_digest'])[:12]}"
         self._register(preview_id, {
@@ -236,7 +243,6 @@ class _ConnectorWriteCoordinator:
             "confirmation": confirmation,
             "allows_corrections": bool(review.get("superseded_claim_count")),
         })
-        request = mutation["canonical_payload"]
         return {
             "status": "review_required",
             "preview_id": preview_id,
@@ -248,6 +254,7 @@ class _ConnectorWriteCoordinator:
             "evidence_count": len(request.get("evidence") or []),
             "claim_count": len(request.get("claims") or []),
             "current_state_fields": sorted((request.get("current_state") or {}).keys()),
+            "session_registration": session_registration,
             "confirmation": confirmation,
             "approval_requirement": {"method": "trusted_connector_confirmation",
                                      "approval_url_required": False,

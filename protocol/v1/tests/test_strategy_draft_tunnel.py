@@ -106,6 +106,7 @@ def approval_app(tunnel_config, tmp_path, monkeypatch, signing_key):
     _write_json(jwks, _jwks(signing_key))
     write_config = tmp_path / "write.json"
     _write_json(write_config, {"authelia_authz_url": "http://127.0.0.1:19091/api/authz/forward-auth",
+                               "approval_mode": "approve_and_apply",
                                "grants": [{"subject": "fixture-reader", "client_id": "gemini-fixture",
                                            "browser_username": "fixture-owner", "permissions": ["plan.update"],
                                            "portfolio_scope": [ALPHA["portfolio_id"]], "expires_at": "2099-01-01T00:00:00Z"}]})
@@ -115,7 +116,8 @@ def approval_app(tunnel_config, tmp_path, monkeypatch, signing_key):
     argv = ["mcp_http", "--oauth-config", str(oauth), "--public-jwks", str(jwks), "--manifest", str(MANIFEST),
             "--personal-data-root", str(personal), "--native-store-root", str(native),
             "--advisory-plan-root", str(tmp_path / "plans"), "--write-config", str(write_config),
-            "--approval-store-root", str(tmp_path / "http-approvals"), "--tunnel-draft-config", str(config),
+            "--approval-store-root", str(tmp_path / "http-approvals"), "--write-input-format", "json-string",
+            "--tunnel-draft-config", str(config),
             "--tunnel-draft-review-root", str(state / "strategy-draft-reviews")]
     apps = []
     monkeypatch.setattr(mcp_http.uvicorn, "run", lambda app, **_: apps.append(app))
