@@ -56,7 +56,6 @@ def test_core_host_tools_persist_through_read_only_return(tmp_path: Path, monkey
     assert call(forward, "list_monitors", {})["count"] == 0
     with monkeypatch.context() as patch:
         patch.setattr(TrustedApprovalStore, "verify", lambda *args: {"verified": False})
-        preview = call(forward, "preview_monitor_update", monitor_request)
         rejected = call(forward, "apply_monitor_update", {
             key: preview[key] for key in ("preview_id", "confirmation")
         })
@@ -65,6 +64,10 @@ def test_core_host_tools_persist_through_read_only_return(tmp_path: Path, monkey
 
     for prefix, request in (("monitor_update", monitor_request), ("session_materialization", {"session_date": SESSION})):
         preview = call(forward, "preview_" + prefix, request)
+        if prefix == "session_materialization":
+            rejected = call(forward, "apply_" + prefix, {"preview_id": preview["preview_id"], "confirmation": "wrong"})
+            assert rejected["error_code"] == "confirmation_mismatch"
+            assert call(forward, "preview_" + prefix, request) == preview
         bound = {key: preview[key] for key in ("preview_id", "confirmation")}
         assert call(forward, "apply_" + prefix, bound)["status"] == "applied"
         assert call(forward, "apply_" + prefix, bound)["error_code"] == "preview_replayed"

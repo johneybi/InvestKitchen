@@ -194,12 +194,21 @@ class _ConnectorWriteCoordinator:
         self.pending.pop(preview_id, None)
         self.consumed.discard(preview_id)
 
-    def _consume_pending(self, preview_id: str, kind: str) -> dict[str, Any]:
+    def _consume_pending(
+        self, preview_id: str, kind: str, confirmation: Any, *,
+        portfolio_permission: str | Iterable[str] | None = None,
+    ) -> dict[str, Any]:
         if preview_id in self.consumed:
             raise ConnectorWriteRejected("preview_replayed")
-        pending = self.pending.pop(preview_id, None)
+        pending = self.pending.get(preview_id)
         if not isinstance(pending, dict) or pending.get("kind") != kind:
             raise ConnectorWriteRejected("preview_not_found_or_expired")
+        if portfolio_permission is not None:
+            self._authorize(portfolio_permission, portfolio_id=str(pending["portfolio_id"]), approve=True)
+        if confirmation != pending["confirmation"]:
+            raise ConnectorWriteRejected("confirmation_mismatch")
+        if self.pending.pop(preview_id, None) is not pending:
+            raise ConnectorWriteRejected("preview_replayed")
         self.consumed.add(preview_id)
         return pending
 
@@ -357,10 +366,8 @@ class _ConnectorWriteCoordinator:
     def apply_knowledge(self, payload: dict[str, Any]) -> dict[str, Any]:
         self._authorize("knowledge.commit", approve=True)
         preview_id = str(payload.get("preview_id") or "")
-        pending = self._consume_pending(preview_id, "knowledge")
         confirmation = payload.get("confirmation")
-        if confirmation != pending["confirmation"]:
-            raise ConnectorWriteRejected("confirmation_mismatch")
+        pending = self._consume_pending(preview_id, "knowledge", confirmation)
         preview = pending["preview"]
         if preview["preview"].get("base_version") != self.native_knowledge.latest_generation_id():
             raise ConnectorWriteRejected("preview_stale")
@@ -429,23 +436,39 @@ class _ConnectorWriteCoordinator:
             raise ConnectorWriteRejected("portfolio_update_invalid")
         portfolio_id = str(update.get("portfolio_id") or "")
         self._authorize("portfolio.update", portfolio_id=portfolio_id)
+        request_digest = digest(update)
+        previous = next((row for row in reversed(self.pending.values())
+                         if row["kind"] == "portfolio" and row.get("request_digest") == request_digest), None)
+        # Preserve the reviewed identity when the same request still reconciles against
+        # the same checkpoint and journal. Rebuild against current state before reuse.
+        preview_update = ({**update, "created_at": previous["candidate"]["created_at"]}
+                          if previous is not None and update.get("created_at") is None else update)
         result = build_portfolio_update_preview(
-            update,
+            preview_update,
             checkpoint_store=self.checkpoint_store,
             write_store=self.native_store,
         )
         if result["status"] == "no_changes":
             return result
+        if (preview_update is not update
+                and result["candidate"]["candidate_id"] != previous["candidate"]["candidate_id"]):
+            result = build_portfolio_update_preview(
+                update, checkpoint_store=self.checkpoint_store, write_store=self.native_store,
+            )
+            if result["status"] == "no_changes":
+                return result
         candidate = result["candidate"]
         review = result["review"]
         preview_id = str(candidate["candidate_id"])
-        self._register(preview_id, {
-            "kind": "portfolio",
-            "candidate": candidate,
-            "confirmation": review["approval_phrase"],
-            "portfolio_id": portfolio_id,
-            "base_checkpoint_id": candidate["base_checkpoint_id"],
-        })
+        if previous is None or preview_id != previous["candidate"]["candidate_id"]:
+            self._register(preview_id, {
+                "kind": "portfolio",
+                "candidate": candidate,
+                "confirmation": review["approval_phrase"],
+                "portfolio_id": portfolio_id,
+                "base_checkpoint_id": candidate["base_checkpoint_id"],
+                "request_digest": request_digest,
+            })
         return {
             "status": "review_required",
             "preview_id": preview_id,
@@ -463,12 +486,9 @@ class _ConnectorWriteCoordinator:
         if self.checkpoint_store is None:
             raise ConnectorWriteRejected("portfolio_update_unavailable")
         preview_id = str(payload.get("preview_id") or "")
-        pending = self._consume_pending(preview_id, "portfolio")
-        portfolio_id = str(pending["portfolio_id"])
-        self._authorize("portfolio.update", portfolio_id=portfolio_id, approve=True)
         confirmation = payload.get("confirmation")
-        if confirmation != pending["confirmation"]:
-            raise ConnectorWriteRejected("confirmation_mismatch")
+        pending = self._consume_pending(preview_id, "portfolio", confirmation, portfolio_permission="portfolio.update")
+        portfolio_id = str(pending["portfolio_id"])
         candidate = pending["candidate"]
         latest_checkpoint = self.checkpoint_store.latest(portfolio_id)
         if latest_checkpoint.get("checkpoint_id") != pending.get("base_checkpoint_id"):
@@ -611,12 +631,9 @@ class _ConnectorWriteCoordinator:
         if self.checkpoint_store is None:
             raise ConnectorWriteRejected("account_sync_unavailable")
         preview_id = str(payload.get("preview_id") or "")
-        pending = self._consume_pending(preview_id, "account_sync")
-        portfolio_id = str(pending.get("portfolio_id") or "")
-        self._authorize("portfolio.update", portfolio_id=portfolio_id, approve=True)
         confirmation = payload.get("confirmation")
-        if confirmation != pending.get("confirmation"):
-            raise ConnectorWriteRejected("confirmation_mismatch")
+        pending = self._consume_pending(preview_id, "account_sync", confirmation, portfolio_permission="portfolio.update")
+        portfolio_id = str(pending["portfolio_id"])
         candidate = pending.get("candidate")
         sync_preview = pending.get("sync_preview")
         if not isinstance(candidate, dict) or not isinstance(sync_preview, dict):
@@ -710,12 +727,8 @@ class _ConnectorWriteCoordinator:
         if self.advisory_policies is None:
             raise ConnectorWriteRejected("policy_update_unavailable")
         preview_id = str(payload.get("preview_id") or "")
-        pending = self._consume_pending(preview_id, "policy_update")
-        portfolio_id = str(pending.get("portfolio_id") or "")
-        self._authorize("policy.update", portfolio_id=portfolio_id, approve=True)
-        confirmation = payload.get("confirmation")
-        if confirmation != pending.get("confirmation"):
-            raise ConnectorWriteRejected("confirmation_mismatch")
+        pending = self._consume_pending(preview_id, "policy_update", payload.get("confirmation"),
+                                        portfolio_permission="policy.update")
         result = apply_policy_update(self.advisory_policies, pending["preview"])
         return {**result, "preview_id": preview_id}
 
@@ -747,11 +760,8 @@ class _ConnectorWriteCoordinator:
         if self.opinion_weighting is None:
             raise ConnectorWriteRejected("opinion_weighting_update_unavailable")
         preview_id = str(payload.get("preview_id") or "")
-        pending = self._consume_pending(preview_id, "opinion_weighting_update")
         self._authorize("opinion.update", approve=True)
-        confirmation = payload.get("confirmation")
-        if confirmation != pending.get("confirmation"):
-            raise ConnectorWriteRejected("confirmation_mismatch")
+        pending = self._consume_pending(preview_id, "opinion_weighting_update", payload.get("confirmation"))
         result = apply_weighting_update(self.opinion_weighting, pending["preview"])
         return {**result, "preview_id": preview_id}
 
@@ -759,9 +769,7 @@ class _ConnectorWriteCoordinator:
         self, payload: dict[str, Any], pending: dict[str, Any], *,
         action: str, target: dict[str, str], base_version: str | None,
     ) -> None:
-        confirmation = payload.get("confirmation")
-        if confirmation != pending["confirmation"]:
-            raise ConnectorWriteRejected("confirmation_mismatch")
+        confirmation = pending["confirmation"]
         preview_id = str(payload["preview_id"])
         preview = pending["preview"]
         envelope = {
@@ -826,7 +834,7 @@ class _ConnectorWriteCoordinator:
             raise ConnectorWriteRejected("monitor_update_unavailable")
         self._authorize("monitor.update", approve=True)
         preview_id = str(payload.get("preview_id") or "")
-        pending = self._consume_pending(preview_id, "monitor_update")
+        pending = self._consume_pending(preview_id, "monitor_update", payload.get("confirmation"))
         preview = pending["preview"]
         self._verify_connector_confirmation(
             payload, pending, action="monitor.update", target={"monitor_id": preview["monitor_id"]},
@@ -872,13 +880,26 @@ class _ConnectorWriteCoordinator:
                 "selected_claim_count": preview["selected_claim_count"],
                 "changes": preview["changes"],
             }
-        preview_id = "session-materialization:" + digest([preview["plan_digest"], uuid.uuid4().hex])[:24]
-        self._register(preview_id, {
-            "kind": "session_materialization",
-            "preview": preview,
-            "confirmation": preview["confirmation"],
-            "expires_at": _utc_now() + timedelta(minutes=5),
-        })
+        now = _utc_now()
+        # Recompute eligibility and exchange state at the current time. A new
+        # proposed event timestamp alone does not change an existing review.
+        plan = preview["plan"]
+        previous = next(((key, row) for key, row in self.pending.items()
+                         if row["kind"] == "session_materialization" and row["expires_at"] > now
+                         and {**row["preview"]["plan"], "event_time": plan["event_time"]} == plan), None)
+        if previous is None:
+            preview_id = "session-materialization:" + digest([preview["plan_digest"], uuid.uuid4().hex])[:24]
+            expires_at = now + timedelta(minutes=5)
+            self._register(preview_id, {
+                "kind": "session_materialization",
+                "preview": preview,
+                "confirmation": preview["confirmation"],
+                "expires_at": expires_at,
+            })
+        else:
+            preview_id, pending = previous
+            preview = pending["preview"]
+            expires_at = pending["expires_at"]
         return {
             "status": "review_required",
             "preview_id": preview_id,
@@ -890,6 +911,7 @@ class _ConnectorWriteCoordinator:
             "candidate_selection": preview["candidate_selection"],
             "selected_claim_count": preview["selected_claim_count"],
             "changes": preview["changes"],
+            "expires_at": timepoint(expires_at.isoformat()),
             "confirmation": preview["confirmation"],
         }
 
@@ -898,7 +920,7 @@ class _ConnectorWriteCoordinator:
             raise ConnectorWriteRejected("session_materialization_unavailable")
         self._authorize("session.materialize", approve=True)
         preview_id = str(payload.get("preview_id") or "")
-        pending = self._consume_pending(preview_id, "session_materialization")
+        pending = self._consume_pending(preview_id, "session_materialization", payload.get("confirmation"))
         preview = pending["preview"]
         self._verify_connector_confirmation(
             payload, pending, action="session.materialize", target={"session_date": preview["session_date"]},
