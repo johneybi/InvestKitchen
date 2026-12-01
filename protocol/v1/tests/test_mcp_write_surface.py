@@ -327,23 +327,13 @@ def test_knowledge_connector_requires_exact_prior_preview_confirmation_and_rejec
     }, request_id="km")
     assert mismatch == {"status": "blocked", "error_code": "confirmation_mismatch"}
 
-    replay_after_mismatch = _call(server, "apply_knowledge_update", {
-        "preview_id": preview["preview_id"],
-        "confirmation": preview["confirmation"],
-    }, request_id="kmr")
-    assert replay_after_mismatch == {"status": "blocked", "error_code": "preview_replayed"}
-
-    preview = _call(server, "preview_knowledge_update", {
-        "update": knowledge_request(generation_id="knowledge-generation:2026-09-17-2"),
-    }, request_id="kp2")
-
     applied = _call(server, "apply_knowledge_update", {
         "preview_id": preview["preview_id"],
         "confirmation": preview["confirmation"],
     }, request_id="ka")
     assert applied["status"] == "applied"
-    assert applied["generation_id"] == "knowledge-generation:2026-09-17-2"
-    assert applied["read_back"] == {"generation_id": "knowledge-generation:2026-09-17-2", "matches": True,
+    assert applied["generation_id"] == update["generation_id"]
+    assert applied["read_back"] == {"generation_id": update["generation_id"], "matches": True,
                                     "payload_digest": preview["payload_digest"], "status": "committed"}
 
     replay = _call(server, "apply_knowledge_update", {
@@ -374,7 +364,9 @@ def test_knowledge_connector_stale_preview_fails_closed(tmp_path: Path) -> None:
 
 def test_portfolio_connector_binds_candidate_confirmation_and_returns_bounded_readback(tmp_path: Path) -> None:
     server = _server(tmp_path)
-    preview = _call(server, "preview_portfolio_update", {"update": _narrow_request()}, request_id="pp")
+    update = _narrow_request()
+    update.pop("created_at", None)
+    preview = _call(server, "preview_portfolio_update", {"update": update}, request_id="pp")
     assert preview["status"] == "review_required"
     assert preview["summary"]["position_changes"] == 1
     assert preview["summary"]["cash_changes"] == 1
@@ -388,15 +380,8 @@ def test_portfolio_connector_binds_candidate_confirmation_and_returns_bounded_re
     }, request_id="pm")
     assert mismatch == {"status": "blocked", "error_code": "confirmation_mismatch"}
 
-    replay_after_mismatch = _call(server, "apply_portfolio_update", {
-        "preview_id": preview["preview_id"],
-        "confirmation": preview["confirmation"],
-    }, request_id="pmr")
-    assert replay_after_mismatch == {"status": "blocked", "error_code": "preview_replayed"}
-
-    retry_update = _narrow_request()
-    retry_update["created_at"] = _tp("2026-09-17T01:02:00Z")
-    preview = _call(server, "preview_portfolio_update", {"update": retry_update}, request_id="pp2")
+    retry = _call(server, "preview_portfolio_update", {"update": update}, request_id="pp2")
+    assert retry == preview
 
     applied = _call(server, "apply_portfolio_update", {
         "preview_id": preview["preview_id"],

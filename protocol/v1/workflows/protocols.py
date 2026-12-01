@@ -11,7 +11,7 @@ from importlib.resources import files
 import json
 
 
-PROTOCOL_VERSION = "2026-11-30.1"
+PROTOCOL_VERSION = "2026-12-01.1"
 WORKFLOW_IDS = (
     "overview", "stock_analysis", "strategy_board", "knowledge_registration",
     "briefing", "reflection_pre", "reflection_post", "portfolio_update", "policy_plan_update",
@@ -25,6 +25,7 @@ COMMON = [
     "원문·출처·관측 시각·계산 입력과 가정을 보존한다. 읽지 못한 자료나 실행하지 않은 호출을 완료했다고 말하지 않는다.",
     "분석·보드·복기 초안은 기본적으로 일시적이다. 명시적 새 지식 추가는 서버가 허용한 register_knowledge로 저장·재조회한다. 그 외 변경은 각 도메인의 미리보기→독립 승인→적용→재조회 계약을 따른다.",
     "실제 preview의 approval_requirement와 도구 계약을 따른다. 브라우저 승인이 요구되면 반환된 approval_url만 안내하고, 신뢰된 connector 확인 경로는 해당 계약대로 사용자 확인을 받는다. 모델이 스스로 승인하거나 링크를 만들어서는 안 된다.",
+    "명시적 실행 요청이면 같은 작업을 시작해도 되는지 되묻지 않는다. 필수 승인이 있는 쓰기는 현재 변경안의 승인만 안내한다. 이미 승인한 유효한 변경안은 같은 ID로 적용·재조회하고 같은 확인 문구를 다시 입력시키거나 새 미리보기를 만들지 않는다.",
     "쓰기 응답 유실은 실패나 재시도 허가가 아니다. preview의 recovery가 제공되면 원래 generation_id와 payload_digest로 정본을 조회한다. not_observed·해시 불일치·조회 오류에서는 불확실/충돌을 유지하고 무조건 다시 적용하지 않는다.",
 ]
 
