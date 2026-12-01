@@ -40,10 +40,18 @@ def _write_config(**overrides):
 
 
 @pytest.fixture
-def setup(tmp_path, signing_key):
+def setup(tmp_path, signing_key, request):
     native, checkpoints = _stores(tmp_path)
     personal = _synthetic_bundle(tmp_path / "personal")
     resource = _config()
+    write_profile = getattr(request, "param", "object")
+    config = _write_config()
+    if write_profile == "operating":
+        owner, other = config.grants
+        config = config.model_copy(update={
+            "approval_mode": "approve_and_apply",
+            "grants": (owner.model_copy(update={"knowledge_registration": "append_only"}), other),
+        })
     backends = {}
     def factory(grant):
         expiry = {"value": grant.expires_at.isoformat(), "precision": "source_exact"}
@@ -53,6 +61,8 @@ def setup(tmp_path, signing_key):
         authority = {**identity, "grant_id": "grant:" + grant.subject,
                      "permissions": [*grant.permissions, "operation.approve"],
                      "portfolio_scope": list(grant.portfolio_scope), "expires_at": expiry}
+        if grant.knowledge_registration == "append_only":
+            authority["request_policy"] = {"knowledge_registration": "append_only"}
         gateway = build_reference_gateway(
             runtime_root=ROOT, manifest=ROOT / "protocol/v1/fixtures/full-reference.instance.json",
             personal_data_root=personal,
@@ -62,14 +72,15 @@ def setup(tmp_path, signing_key):
         backends[grant.subject] = gateway
         return gateway
     now = [time.time()]
-    writes = ConfirmedWriteSurface(resource, _write_config(), factory,
+    writes = ConfirmedWriteSurface(resource, config, factory,
         audit_root=tmp_path / "audit", clock=lambda: now[0],
         browser_identity=lambda request: request.cookies.get("fixture-session"))
     read_gateway = backends["fixture-reader"]
     # Both IDs are configured in the read facade; beta has no checkpoint to mutate.
     read_gateway.portfolio_ids = ["portfolio-alpha", "portfolio-beta"]
     verifier = JWTTokenVerifier(resource, _jwks(signing_key))
-    app = create_http_app(read_gateway, verifier, writes=writes)
+    app = create_http_app(read_gateway, verifier, writes=writes,
+                          write_input_format="json-string" if write_profile == "operating" else write_profile)
     with TestClient(app, base_url="https://mcp.example.test") as client:
         headers = {**HEADERS, "Authorization": "Bearer " + _jwt(signing_key, scope="investkitchen.read " + WRITE_SCOPE)}
         yield client, headers, writes, now, backends

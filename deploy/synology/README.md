@@ -170,6 +170,26 @@ fails and the baseline is restored, use `retry --allow-core-edition-env` after a
 Before releasing a different candidate after rollback, restore the operator environment to match
 the running release. Regular deployments continue to require matching configured environments.
 
+## Core strategy draft enablement
+
+Verify the independent HTTP browser approval service before enabling strategy drafts in Core.
+Store its approved account bindings outside Git in a private access file readable by the runtime
+user. The services share the configured bindings and pending review directory. Core owns the
+saved strategy draft store.
+
+For an existing native HTTP service, retain its exact source, service unit and
+drop-ins as the rollback baseline. Run the candidate's `--check-config` under
+the service identity with the existing arguments, including any opaque-token
+introspection and JSON-string input settings. Verify its existing approval and
+Knowledge registration profiles alongside the separate draft review before
+enabling the Core tools.
+
+For an adopted Core, use `deploy-release.py CONFIG poll --run-id RUN_ID --allow-core-draft-env`
+with the approved release. This permits adding the two strategy draft settings and verifies that
+the retained Compose configuration still renders identically. Preflight the access file in the
+candidate image as the runtime user. The retained release keeps its original environment for rollback.
+A retry of this transition uses `retry --allow-core-draft-env`.
+
 ## Codex MCP client
 
 Codex can use the same authoritative state without enabling writes in the

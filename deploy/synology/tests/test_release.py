@@ -551,3 +551,65 @@ def test_explicit_core_edition_enablement_keeps_the_original_rollback_environmen
     assert json.loads(invoke(config, "status", monkeypatch, capsys))["current"] == BASE
     assert rollback_env.read_bytes() == before
     assert any(any("MarketEditionAccess" in argument for argument in command) for command in calls(root))
+
+
+def test_core_draft_transition_requires_an_explicit_private_access_file(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    current, candidate = {"directory": "baseline", "image": "fixture:baseline"}, {"directory": "candidate"}
+    for record in (current, candidate):
+        (root / record["directory"]).mkdir()
+    base_env = root / "baseline/deploy.env"
+    candidate_env = root / "candidate/deploy.env"
+    original = b"INVESTKITCHEN_MARKET_EDITION_READ=enabled\nTRADEMIND_RUNTIME_IMAGE_REF=fixture:baseline\n"
+    base_env.write_bytes(original)
+    grant = root / "private grant.json"
+    grant.write_text("{}")
+    uid, gid = os.getuid() or 1000, os.getgid() or 1000
+    if os.getuid() == 0:
+        os.chown(grant, uid, gid)
+    grant.chmod(0o600)
+    staged = original + f"{cli.CORE_DRAFT_MODE}=enabled\n{cli.CORE_DRAFT_GRANT}='{grant}'\n".encode()
+    candidate_env.write_bytes(staged)
+
+    deploy = cli.Deployment.__new__(cli.Deployment)
+    deploy.core = True
+    deploy.service = "runtime"
+    deploy.root = root
+    deploy.key = "TRADEMIND_RUNTIME_IMAGE_REF"
+    mount = {"source": cli.CORE_DRAFT_SECRET, "target": cli.CORE_DRAFT_SECRET,
+             "uid": str(uid), "gid": str(gid), "mode": "0400"}
+    service = {
+        "user": f"{uid}:{gid}",
+        "environment": {cli.CORE_DRAFT_MODE: "enabled",
+                        "INVESTKITCHEN_STRATEGY_DRAFT_CONFIG_FILE": f"/run/secrets/{cli.CORE_DRAFT_SECRET}"},
+        "secrets": [mount],
+    }
+    rendered = {"services": {"runtime": service}, "secrets": {cli.CORE_DRAFT_SECRET: {"file": str(grant)}}}
+    def compose(directory, *args, capture=False, env_file=None):
+        if directory.name == "candidate":
+            assert args == ("config", "--format", "json") and capture
+            return json.dumps(rendered)
+        if env_file is not None:
+            assert f"TRADEMIND_RUNTIME_IMAGE_REF={current['image']}" in env_file.read_text()
+        return "same effective configuration"
+
+    monkeypatch.setattr(deploy, "compose", compose)
+    with pytest.raises(cli.ReleaseError, match="deployment environment changed"):
+        deploy.verify_transition_env(current, candidate)
+    with pytest.raises(cli.ReleaseError, match="only the three Core edition"):
+        deploy.verify_transition_env(current, candidate, allow_core_edition_env=True)
+    deploy.verify_transition_env(current, candidate, allow_core_draft_env=True)
+    assert base_env.read_bytes() == original
+
+    candidate_env.write_bytes(staged + b"UNRELATED_VALUE=drift\n")
+    with pytest.raises(cli.ReleaseError, match="only the two Core draft"):
+        deploy.verify_transition_env(current, candidate, allow_core_draft_env=True)
+    candidate_env.write_bytes(staged)
+    grant.chmod(0o644)
+    with pytest.raises(cli.ReleaseError, match="must be private"):
+        deploy.verify_transition_env(current, candidate, allow_core_draft_env=True)
+    grant.chmod(0o600)
+    mount["mode"] = "0600"
+    with pytest.raises(cli.ReleaseError, match="does not match the verified access file"):
+        deploy.verify_transition_env(current, candidate, allow_core_draft_env=True)
+    assert base_env.read_bytes() == original

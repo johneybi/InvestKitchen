@@ -17,7 +17,10 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+
+if TYPE_CHECKING:
+    from protocol.v1.deployment.strategy_draft_tunnel import TunnelDrafts
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -209,6 +212,7 @@ class TradeMindMCPServer:
         visibility_filter: ToolVisibilityFilter | None = None,
         tool_authorizer: ToolAuthorizer | None = None,
         market_editions: MarketEditionAccess | None = None,
+        tunnel_drafts: TunnelDrafts | None = None,
     ) -> None:
         self.gateway = gateway
         self.router = LocalToolRouter(gateway, catalog=catalog, market_editions=market_editions)
@@ -218,6 +222,7 @@ class TradeMindMCPServer:
         # client-supplied MCP metadata as authentication authority.
         self.visibility_filter = visibility_filter
         self.tool_authorizer = tool_authorizer
+        self.tunnel_drafts = tunnel_drafts
 
     def _runtime_usable_tools(self, request_meta: dict[str, Any]) -> set[str]:
         capability_rows = {
@@ -237,6 +242,8 @@ class TradeMindMCPServer:
             row = capability_rows.get(capability)
             if row and row.get("client_usable") is True:
                 names.add(name)
+        if self.tunnel_drafts is not None:
+            names.update(self.tunnel_drafts.tool_names())
         if self.visibility_filter is not None:
             names = set(self.visibility_filter(set(names), dict(request_meta)))
         return names
@@ -270,6 +277,16 @@ class TradeMindMCPServer:
             for tool in self.router.catalog["tools"]
             if tool.get("name") in usable
         ]
+        if self.tunnel_drafts is not None:
+            from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, DRAFT_TOOLS, PREVIEW_DRAFT
+
+            for name in sorted(usable & self.tunnel_drafts.tool_names()):
+                definition = DRAFT_TOOLS[name]
+                description = definition["description"]
+                if name == PREVIEW_DRAFT:
+                    description += " Show approval_url so the user can authenticate and approve in the browser before apply."
+                tools.append(_public_tool({"name": name, "description": description, "input_schema": definition["inputSchema"],
+                                           "read_only": name != APPLY_DRAFT, "requires_confirmation": name == APPLY_DRAFT}))
         return {
             "resultType": "complete",
             "tools": tools,
@@ -303,6 +320,8 @@ class TradeMindMCPServer:
                     return self.router.call_tool("get_market_quote", quote_arguments)
 
                 value = self.router.call_reflection(arguments, read_quote=read_quote)
+            elif self.tunnel_drafts is not None and name in self.tunnel_drafts.tool_names():
+                value = self.tunnel_drafts.call_tool(name, arguments)
             else:
                 value = self.router.call_tool(name, arguments)
         except RequestError as exc:
@@ -422,6 +441,8 @@ def main() -> int:
     parser.add_argument("--write-grant", type=Path)
     parser.add_argument("--market-edition-read-grant", type=Path)
     parser.add_argument("--market-edition-database", type=Path)
+    parser.add_argument("--strategy-draft-config", type=Path)
+    parser.add_argument("--strategy-draft-state-root", type=Path)
     args = parser.parse_args()
     try:
         write_principal = None
@@ -480,10 +501,26 @@ def main() -> int:
         if args.market_edition_read_grant is not None:
             market_editions = MarketEditionAccess(args.market_edition_read_grant, args.market_edition_database,
                                                  gateway.get_capabilities().get("instance_id"))
+        tunnel_drafts = None
+        if bool(args.strategy_draft_config) != bool(args.strategy_draft_state_root):
+            raise ValueError("Strategy draft configuration and state root must be supplied together")
+        if args.strategy_draft_config is not None:
+            from protocol.v1.deployment.strategy_draft_tunnel import TunnelDrafts
+
+            state_root = args.strategy_draft_state_root.resolve()
+            for protected in (ROOT, args.runtime_root, args.personal_data_root, args.legacy_workspace):
+                if protected is not None:
+                    path = protected.resolve()
+                    if path.is_relative_to(state_root) or state_root.is_relative_to(path):
+                        raise ValueError("Strategy draft state must be separate from source and personal data")
+            tunnel_drafts = TunnelDrafts(args.strategy_draft_config, state_root, portfolio_ids=gateway.portfolio_ids)
+            if args.read_only_stores and tunnel_drafts.save_scope:
+                raise ValueError("Read-only stores require a read-only strategy draft grant")
     except (OSError, ValueError):
         sys.stderr.write("TradeMind MCP configuration error\n")
         return 2
-    server = TradeMindMCPServer(gateway, catalog=load_tool_catalog(), market_editions=market_editions)
+    server = TradeMindMCPServer(gateway, catalog=load_tool_catalog(), market_editions=market_editions,
+                                tunnel_drafts=tunnel_drafts)
     return serve_lines(server, sys.stdin, sys.stdout)
 
 

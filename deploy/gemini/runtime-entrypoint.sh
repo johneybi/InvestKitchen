@@ -15,6 +15,14 @@ case "${INVESTKITCHEN_PLAN_WRITES:-disabled}" in
     ;;
   *) echo "InvestKitchen HTTP MCP Plan configuration error" >&2; exit 2 ;;
 esac
+case "${INVESTKITCHEN_TUNNEL_DRAFT_APPROVALS:-disabled}" in
+  disabled) ;;
+  enabled)
+    set -- "$@" --tunnel-draft-config /run/tunnel-drafts/access.json \
+      --tunnel-draft-review-root /var/lib/investkitchen/tunnel-draft-reviews
+    ;;
+  *) echo "InvestKitchen HTTP MCP tunnel draft approval configuration error" >&2; exit 2 ;;
+esac
 case "${INVESTKITCHEN_PORTFOLIO_AUTHORITY:-checkpoint}" in
   checkpoint)
     set -- "$@" --portfolio-checkpoint-root /var/lib/investkitchen/state/portfolio-checkpoints

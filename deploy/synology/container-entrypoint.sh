@@ -14,6 +14,7 @@ PLAN_WRITES=${INVESTKITCHEN_PLAN_WRITES:-disabled}
 OPINION_WRITES=${INVESTKITCHEN_OPINION_WRITES:-disabled}
 MONITOR_WRITES=${INVESTKITCHEN_MONITOR_WRITES:-disabled}
 SESSION_MATERIALIZATION=${INVESTKITCHEN_SESSION_MATERIALIZATION:-disabled}
+STRATEGY_DRAFTS=${INVESTKITCHEN_STRATEGY_DRAFTS:-disabled}
 MARKET_PROVIDER=${INVESTKITCHEN_MARKET_PROVIDER:-none}
 MARKET_SECRET_FILE=${INVESTKITCHEN_MARKET_SECRET_FILE:-/run/secrets/toss_market_readonly}
 ACCOUNT_SYNC=${INVESTKITCHEN_ACCOUNT_SYNC:-disabled}
@@ -283,7 +284,22 @@ PY
   *) echo "InvestKitchen runtime configuration error: unsupported market edition read mode" >&2; exit 2 ;;
 esac
 
-MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS $SESSION_ARGS $EDITION_ARGS --manifest $INSTANCE_MANIFEST"
+DRAFT_ARGS=""
+case "$STRATEGY_DRAFTS" in
+  disabled) ;;
+  enabled)
+    DRAFT_CONFIG=${INVESTKITCHEN_STRATEGY_DRAFT_CONFIG_FILE:-/run/secrets/strategy_draft_access}
+    [ -s "$DRAFT_CONFIG" ] || { echo "InvestKitchen strategy draft access configuration missing" >&2; exit 2; }
+    if ! python3 -m protocol.v1.deployment.strategy_draft_tunnel check-config --config "$DRAFT_CONFIG" --state-root "$STATE_ROOT" >&2; then
+      echo "InvestKitchen strategy draft access configuration invalid" >&2
+      exit 2
+    fi
+    DRAFT_ARGS="--strategy-draft-config $DRAFT_CONFIG --strategy-draft-state-root $STATE_ROOT"
+    ;;
+  *) echo "InvestKitchen runtime configuration error: unsupported strategy drafts mode" >&2; exit 2 ;;
+esac
+
+MCP_COMMAND="python3 /app/protocol/v1/transport/mcp_stdio.py --runtime-root /app --personal-data-root $PERSONAL_DATA_ROOT --native-store-root $STATE_ROOT/native-write --advisory-state-root $STATE_ROOT/advisory-state --historical-decision-root $STATE_ROOT/historical-decisions --historical-transaction-root $STATE_ROOT/historical-transactions $CHECKPOINT_ARG $WRITE_ARGS $MARKET_ARGS $ACCOUNT_ARGS $SESSION_ARGS $EDITION_ARGS $DRAFT_ARGS --manifest $INSTANCE_MANIFEST"
 
 exec /usr/bin/tunnel-client-runtime run \
   --control-plane.tunnel-id "$TRADEMIND_TUNNEL_ID" \

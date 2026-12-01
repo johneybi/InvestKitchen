@@ -241,7 +241,7 @@ class LocalToolRouter:
         if name == "register_knowledge":
             return self.gateway.register_knowledge(**arguments)
         if name == "preview_knowledge_update":
-            return self.gateway.preview_knowledge_update(arguments["update"])
+            return self.gateway.preview_knowledge_update(**arguments)
         if name == "apply_knowledge_update":
             return self.gateway.apply_knowledge_update(arguments["preview_id"], arguments["confirmation"])
         if name == "preview_portfolio_update":

@@ -231,6 +231,24 @@ if not access.verify_deployment():
 ' "${CORE_INSTANCE:-investkitchen-personal-production}"
 fi
 
+DRAFT_MODE=$(read_literal_setting INVESTKITCHEN_STRATEGY_DRAFTS)
+case "${DRAFT_MODE:-disabled}" in
+  disabled) ;;
+  enabled)
+    DRAFT_FILE=$(read_literal_setting INVESTKITCHEN_STRATEGY_DRAFT_CONFIG_HOST_FILE)
+    case "$DRAFT_FILE" in /*) ;; *) echo "Core draft access requires an absolute file path." >&2; exit 2 ;; esac
+    if [ ! -s "$DRAFT_FILE" ]; then
+      echo "Core draft access configuration is missing." >&2; exit 2
+    fi
+    timeout "${DOCKER_TIMEOUT}s" "$DOCKER_BIN" run --rm --network none --read-only \
+      --user "$RUNTIME_UID:$RUNTIME_GID" --entrypoint python3 \
+      -v "$DRAFT_FILE:/run/strategy-draft-access.json:ro" "$IMAGE_REF" \
+      -m protocol.v1.deployment.strategy_draft_tunnel check-config \
+      --config /run/strategy-draft-access.json --state-root /var/lib/trademind/state
+    ;;
+  *) echo "Unsupported Core strategy drafts mode." >&2; exit 2 ;;
+esac
+
 CHECKPOINT_ARGS=""
 case "$PORTFOLIO_AUTHORITY" in
   personal-data)

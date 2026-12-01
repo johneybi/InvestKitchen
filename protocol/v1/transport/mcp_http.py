@@ -30,13 +30,20 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from protocol.v1.runtime.reference_composition import build_reference_gateway
+from protocol.v1.runtime.strategy_draft import ACTION as SAVE_DRAFT, StrategyDraftService, StrategyDraftStore
 from protocol.v1.security.oauth_resource import JWTTokenVerifier, load_oauth_resource
+from protocol.v1.security.trusted_approval import TrustedApprovalStore
 from protocol.v1.transport.client_schema import client_tool_schema
+from protocol.v1.transport.client_write_format import (
+    WRITE_CONTRACT_TOOL, decode_write_arguments, get_write_contract, json_write_declaration,
+    note_write_declaration, write_contract_declaration,
+)
 from protocol.v1.transport.http_diagnostics import TransportDiagnostics, private_transport_diagnostics
 from protocol.v1.transport.mcp_read_surface import READ_TOOLS, ReadSurfaceError, RemoteReadSurface
 from protocol.v1.transport.mcp_confirmed_writes import (
-    APPLY_TOOLS, WRITE_SCOPE, WRITE_TOOLS, ConfirmedWriteConfig, ConfirmedWriteSurface,
+    APPLY_TOOLS, DIRECT_WRITE_TOOLS, UPDATE_TOOLS, WRITE_SCOPE, ConfirmedWriteConfig, ConfirmedWriteSurface,
 )
+from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, PREVIEW_DRAFT
 
 
 class NoStoreMiddleware:
@@ -68,17 +75,49 @@ class NoStoreMiddleware:
                     request_headers = dict(scope.get("headers", []))
                     self.diagnostics.http(scope.get("method", ""),
                         request_headers.get(b"mcp-protocol-version", b"").decode("ascii", errors="replace"),
-                        b"mcp-session-id" in request_headers, message["status"], time.monotonic() - started)
+                        b"mcp-session-id" in request_headers, message["status"], time.monotonic() - started,
+                        has_bearer=request_headers.get(b"authorization", b"").lower().startswith(b"bearer "))
             await send(message)
 
-        await self.app(scope, receive, no_cache)
+        try:
+            await self.app(scope, receive, no_cache)
+        except AuthenticationUnavailable:
+            # Fail closed without telling a client to discard a possibly valid token.
+            await JSONResponse({"error": "authentication_temporarily_unavailable"}, status_code=503,
+                               headers={"Retry-After": "5"})(scope, receive, no_cache)
+
+
+class AuthenticationUnavailable(RuntimeError):
+    """The identity provider could not decide; this is not an invalid token."""
+
+
+class DiagnosticTokenVerifier:
+    """Observe the same validation result without exposing it to the client."""
+
+    def __init__(self, verifier: JWTTokenVerifier, diagnostics: TransportDiagnostics | None):
+        self.verifier = verifier
+        self.diagnostics = diagnostics
+
+    async def verify_token(self, token: str):
+        access, outcome = await self.verifier.verification_result_async(token)
+        try:
+            self.diagnostics.authorization(outcome)
+        except Exception:
+            # Optional observation must not change an authentication result.
+            pass
+        if outcome == "introspection_unavailable":
+            raise AuthenticationUnavailable()
+        return access
 
 
 def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWriteSurface | None = None,
-                    diagnostics: TransportDiagnostics | None = None):
+                    strategy_drafts: StrategyDraftStore | None = None,
+                    diagnostics: TransportDiagnostics | None = None, write_input_format: str = "object"):
+    if write_input_format not in {"object", "json-string"} or (write_input_format == "json-string" and writes is None):
+        raise ValueError("Invalid HTTP write input format")
     if writes is not None and writes.resource != verifier.config:
         raise ValueError("Read and write OAuth resource bindings must match")
-    surface = RemoteReadSurface(gateway, verifier.config)
+    surface = RemoteReadSurface(gateway, verifier.config, strategy_drafts=strategy_drafts)
 
     async def list_tools(ctx, params):
         if params is not None and params.cursor:
@@ -86,7 +125,14 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         token = get_access_token()
         tools = surface.list_tools(token)
         if writes is not None:
-            tools.extend(writes.list_tools(token))
+            write_tools = writes.list_tools(token)
+            if write_input_format == "json-string":
+                tools.extend(json_write_declaration(tool) for tool in write_tools)
+                names = {tool["name"] for tool in write_tools} & UPDATE_TOOLS
+                if names:
+                    tools.append(write_contract_declaration(names))
+            else:
+                tools.extend(note_write_declaration(tool) for tool in write_tools)
         tools = [{**tool, "inputSchema": client_tool_schema(tool["inputSchema"])} for tool in tools]
         if diagnostics is not None:
             diagnostics.listed(len(tools))
@@ -98,11 +144,31 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         if diagnostics is not None:
             diagnostics.tool(params.name, "started")
         try:
-            selected = writes if writes is not None and params.name in (WRITE_TOOLS.keys() | APPLY_TOOLS.keys()) else surface
-            value = await anyio.to_thread.run_sync(selected.call_tool, token, params.name, params.arguments or {})
+            def dispatch():
+                arguments = params.arguments or {}
+                if writes is not None and write_input_format == "json-string":
+                    if params.name == WRITE_CONTRACT_TOOL:
+                        return get_write_contract(writes, token, arguments)
+                    if params.name in UPDATE_TOOLS:
+                        grant = writes.grant(token)
+                        if params.name not in writes.names(grant):
+                            raise ReadSurfaceError("Unknown or unavailable write tool")
+                        _, router = writes.backends[grant.identity]
+                        if ("update" in writes._input_schema(router, params.name).get("properties", {})
+                                and (params.name not in DIRECT_WRITE_TOOLS or "update_json" in arguments)):
+                            arguments = decode_write_arguments(arguments)
+                selected = writes if writes is not None and params.name in (UPDATE_TOOLS | APPLY_TOOLS.keys()) else surface
+                return selected.call_tool(token, params.name, arguments)
+
+            value = await anyio.to_thread.run_sync(dispatch)
             if params.name == "get_capabilities" and writes is not None:
-                value = {**value, "remote_write_tools": [tool["name"] for tool in writes.list_tools(token)],
-                         "write_approval": "separate_authenticated_browser_review"}
+                exposed = [tool["name"] for tool in writes.list_tools(token)]
+                value = {**value, "remote_write_tools": exposed,
+                         "remote_write_authorization": writes.authorization_status(token),
+                         "write_approval": "per_tool_contract" if DIRECT_WRITE_TOOLS.intersection(exposed)
+                         else "separate_authenticated_browser_review"}
+                if write_input_format == "json-string":
+                    value.update(remote_write_input_format=write_input_format, remote_write_contract_tool=WRITE_CONTRACT_TOOL)
             is_error = isinstance(value, dict) and value.get("status") in {"blocked", "unavailable", "error"}
             result = CallToolResult(
                 content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False, separators=(",", ":")))],
@@ -115,7 +181,8 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
             message = str(exc)
             outcome = ("invalid_arguments" if message == "Invalid tool arguments" else "not_authorized"
                        if message in {"Authentication required", "Write authorization required",
-                                      "Requested portfolio is not authorized"} else "request_rejected")
+                                      "Requested portfolio is not authorized", "Requested account is not authorized"}
+                       else "request_rejected")
         except Exception:
             message = "InvestKitchen request failed"
             outcome = "internal_error"
@@ -161,7 +228,7 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
             resource_server_url=AnyHttpUrl(verifier.config.resource_url),
             required_scopes=list(verifier.config.required_scopes), validate_token_resource=True,
         ),
-        token_verifier=verifier,
+        token_verifier=DiagnosticTokenVerifier(verifier, diagnostics),
         transport_security=TransportSecuritySettings(
             allowed_hosts=[resource.netloc], allowed_origins=[origin],
         ),
@@ -199,8 +266,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oauth-config", type=Path, required=True)
     parser.add_argument("--public-jwks", type=Path, required=True)
+    parser.add_argument("--token-introspection-config", type=Path,
+                        help="Optional private loopback Authelia token-introspection configuration")
     parser.add_argument("--write-config", type=Path,
                         help="Optional expiring grants and loopback browser-authentication binding")
+    parser.add_argument("--write-input-format", choices=("object", "json-string"), default="object",
+                        help="Optional JSON-string transport for canonical preview inputs")
     parser.add_argument("--approval-store-root", type=Path,
                         help="Private approval evidence, separate from source and authoritative stores")
     parser.add_argument("--transport-diagnostics-root", type=Path,
@@ -216,6 +287,10 @@ def main() -> int:
     parser.add_argument("--advisory-state-root", type=Path)
     parser.add_argument("--advisory-plan-root", type=Path,
                         help="Shared authoritative Plan directory, independently mountable from other advisory state")
+    parser.add_argument("--strategy-draft-root", type=Path,
+                        help="Private strategy draft directory for grant-scoped HTTP reads and browser-approved saves")
+    parser.add_argument("--tunnel-draft-config", type=Path, help="Private operator/account bindings from the stdio tunnel")
+    parser.add_argument("--tunnel-draft-review-root", type=Path, help="Shared private tunnel review directory for browser approvals")
     parser.add_argument("--plan-verification-root", type=Path)
     parser.add_argument("--plan-verification-id", help="Optional verification: namespace backed by a separate synthetic Plan store")
     parser.add_argument("--historical-decision-root", type=Path)
@@ -236,7 +311,7 @@ def main() -> int:
     try:
         if not 1 <= args.port <= 65535:
             raise ValueError("Invalid port")
-        verifier = load_oauth_resource(args.oauth_config, args.public_jwks)
+        verifier = load_oauth_resource(args.oauth_config, args.public_jwks, args.token_introspection_config)
         runtime_args = dict(
             runtime_root=args.runtime_root, manifest=args.manifest,
             personal_data_root=args.personal_data_root,
@@ -264,19 +339,56 @@ def main() -> int:
                             account_observation_key_file=args.account_observation_key_file,
                             account_observation_read_only=args.account_observation_read_only)
         gateway = build_reference_gateway(**runtime_args, read_only_stores=True)
+        strategy_drafts = None
+        if args.strategy_draft_root is not None:
+            strategy_drafts = StrategyDraftStore(args.strategy_draft_root)
+            protected = [args.runtime_root, Path(__file__).resolve().parents[3], args.personal_data_root,
+                         args.manifest, args.oauth_config, args.public_jwks]
+            protected.extend(path for path in (
+                args.native_store_root, args.advisory_state_root, args.advisory_plan_root, args.plan_verification_root,
+                args.historical_decision_root, args.historical_transaction_root, args.portfolio_checkpoint_root,
+                args.account_observation_root, args.account_observation_policy_file, args.account_observation_key_file,
+                args.account_binding_file, args.market_secret_file, args.toss_account_secret_file, args.nhplug_account_secret_file,
+                args.write_config, args.approval_store_root, args.token_introspection_config,
+            ) if path is not None)
+            if any(path == strategy_drafts.root or path.is_relative_to(strategy_drafts.root)
+                   or strategy_drafts.root.is_relative_to(path) for path in map(Path.resolve, protected)):
+                raise ValueError("Strategy drafts require a separate private directory")
         writes = None
         if bool(args.write_config) != bool(args.approval_store_root):
             raise ValueError("Write configuration and approval store must be supplied together")
+        tunnel_drafts = None
+        if bool(args.tunnel_draft_config) != bool(args.tunnel_draft_review_root):
+            raise ValueError("Tunnel draft config and review root must be supplied together")
+        if args.tunnel_draft_config is not None:
+            if args.write_config is None:
+                raise ValueError("Tunnel draft browser review requires the authenticated browser approval profile")
+            from protocol.v1.deployment.strategy_draft_tunnel import TunnelDrafts
+
+            review_root = args.tunnel_draft_review_root.resolve()
+            for value in (Path(__file__).resolve().parents[3], args.runtime_root, args.personal_data_root, args.manifest,
+                          args.native_store_root, args.advisory_state_root, args.advisory_plan_root, args.plan_verification_root,
+                          args.historical_decision_root, args.historical_transaction_root, args.portfolio_checkpoint_root,
+                          args.account_observation_root, args.account_observation_policy_file, args.account_observation_key_file,
+                          args.account_binding_file, args.market_secret_file, args.toss_account_secret_file,
+                          args.nhplug_account_secret_file, args.approval_store_root, args.strategy_draft_root,
+                          args.oauth_config, args.public_jwks, args.token_introspection_config,
+                          args.write_config, args.tunnel_draft_config):
+                if value is not None:
+                    path = value.resolve()
+                    if path.is_relative_to(review_root) or review_root.is_relative_to(path):
+                        raise ValueError("Tunnel draft reviews require a separate private directory")
+            tunnel_drafts = TunnelDrafts(args.tunnel_draft_config, review_root=args.tunnel_draft_review_root)
         if args.write_config is not None:
-            if args.native_store_root is None:
-                raise ValueError("Native stores are required for writes")
             config = ConfirmedWriteConfig.model_validate_json(args.write_config.read_text())
+            if args.native_store_root is None and any(set(grant.permissions) - {SAVE_DRAFT} for grant in config.grants):
+                raise ValueError("Native stores are required for other confirmed writes")
             config.validate_read_grants(verifier.config)
             approval_root = args.approval_store_root.resolve()
             # Approval evidence must not be mixed into product source or user data.
-            protected = [args.runtime_root.resolve(), args.personal_data_root.resolve(), args.native_store_root.resolve()]
+            protected = [args.runtime_root.resolve(), args.personal_data_root.resolve()]
             protected.extend(root.resolve() for root in (
-                args.portfolio_checkpoint_root, args.advisory_state_root,
+                args.native_store_root, args.portfolio_checkpoint_root, args.advisory_state_root,
                 args.advisory_plan_root,
                 args.plan_verification_root,
                 args.historical_decision_root, args.historical_transaction_root,
@@ -285,7 +397,7 @@ def main() -> int:
                    for root in protected):
                 raise ValueError("Approval store must be a separate private directory")
 
-            def writer_factory(grant):
+            def write_authority(grant):
                 binding = hashlib.sha256(json.dumps([verifier.config.resource_url, *grant.identity]).encode()).hexdigest()
                 expiry = {"value": grant.expires_at.isoformat(), "precision": "source_exact"}
                 now = {"value": datetime.now(timezone.utc).isoformat(), "precision": "source_exact"}
@@ -297,14 +409,30 @@ def main() -> int:
                                 "instance_id": gateway.get_capabilities()["instance_id"],
                                 "permissions": [*grant.permissions, "operation.approve"],
                                 "portfolio_scope": list(grant.portfolio_scope),
-                                "tool_allowlist": [*WRITE_TOOLS, *APPLY_TOOLS],
+                                "tool_allowlist": [name for name in [*sorted(UPDATE_TOOLS), *APPLY_TOOLS]
+                                                   if name not in {PREVIEW_DRAFT, APPLY_DRAFT}],
                                 "issued_at": now, "expires_at": expiry}
-                return build_reference_gateway(**runtime_args, approval_store_root=approval_root / binding,
+                if grant.knowledge_registration == "append_only":
+                    native_grant["request_policy"] = {"knowledge_registration": "append_only"}
+                return principal, native_grant, approval_root / binding
+
+            def writer_factory(grant):
+                if set(grant.permissions) == {SAVE_DRAFT}:
+                    return gateway
+                principal, native_grant, authority_root = write_authority(grant)
+                return build_reference_gateway(**runtime_args, approval_store_root=authority_root,
                                                plan_preview_ttl_seconds=config.plan_preview_ttl_seconds,
                                                write_principal=principal, write_grant=native_grant)
 
+            def draft_writer_factory(grant):
+                principal, native_grant, authority_root = write_authority(grant)
+                native_grant["strategy_draft_account_scope"] = [scope.model_dump() for scope in grant.strategy_draft_account_scope]
+                return StrategyDraftService(strategy_drafts, TrustedApprovalStore(authority_root), principal, native_grant)
+
             writes = ConfirmedWriteSurface(verifier.config, config, writer_factory,
-                                           audit_root=approval_root / "browser-confirmations")
+                                           audit_root=approval_root / "browser-confirmations",
+                                           strategy_draft_factory=draft_writer_factory if strategy_drafts is not None else None,
+                                           tunnel_drafts=tunnel_drafts)
         diagnostics = None
         if args.transport_diagnostics_root is not None:
             protected = [args.runtime_root, args.personal_data_root, args.manifest,
@@ -313,11 +441,13 @@ def main() -> int:
                 args.native_store_root, args.advisory_state_root, args.advisory_plan_root,
                 args.plan_verification_root, args.historical_decision_root,
                 args.historical_transaction_root, args.portfolio_checkpoint_root,
-                args.write_config, args.approval_store_root,
+                args.write_config, args.approval_store_root, args.strategy_draft_root,
+                args.tunnel_draft_config, args.tunnel_draft_review_root, args.token_introspection_config,
             ) if path is not None)
             diagnostics = private_transport_diagnostics(args.transport_diagnostics_root, protected,
-                set(READ_TOOLS) | set(WRITE_TOOLS) | set(APPLY_TOOLS))
-        app = create_http_app(gateway, verifier, writes=writes, diagnostics=diagnostics)
+                set(READ_TOOLS) | UPDATE_TOOLS | APPLY_TOOLS.keys() | {WRITE_CONTRACT_TOOL})
+        app = create_http_app(gateway, verifier, writes=writes, strategy_drafts=strategy_drafts,
+                              diagnostics=diagnostics, write_input_format=args.write_input_format)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
         sys.stderr.write("InvestKitchen HTTP MCP configuration error\n")
         return 2
