@@ -47,9 +47,11 @@ def child_argv(
     historical_decision_root: Path | None = None,
     historical_transaction_root: Path | None = None,
     portfolio_checkpoint_root: Path | None = None,
+    session_exchange_root: Path | None = None,
     approval_store_root: Path | None = None,
     write_principal: Path | None = None,
     write_grant: Path | None = None,
+    enable_krx_security_resolution: bool = False,
     market_edition_read_grant: Path | None = None,
     market_edition_database: Path | None = None,
 ) -> list[str]:
@@ -95,12 +97,16 @@ def child_argv(
         argv.extend(["--historical-transaction-root", str(historical_transaction_root)])
     if portfolio_checkpoint_root is not None:
         argv.extend(["--portfolio-checkpoint-root", str(portfolio_checkpoint_root)])
+    if session_exchange_root is not None:
+        argv.extend(["--session-exchange-root", str(session_exchange_root)])
     if approval_store_root is not None:
         argv.extend(["--approval-store-root", str(approval_store_root)])
     if write_principal is not None:
         argv.extend(["--write-principal", str(write_principal)])
     if write_grant is not None:
         argv.extend(["--write-grant", str(write_grant)])
+    if enable_krx_security_resolution:
+        argv.append("--enable-krx-security-resolution")
     if market_edition_read_grant is not None:
         argv.extend(["--market-edition-read-grant", str(market_edition_read_grant)])
     if market_edition_database is not None:
@@ -134,9 +140,11 @@ def main() -> int:
     parser.add_argument("--historical-decision-root", type=Path)
     parser.add_argument("--historical-transaction-root", type=Path)
     parser.add_argument("--portfolio-checkpoint-root", type=Path)
+    parser.add_argument("--session-exchange-root", type=Path)
     parser.add_argument("--approval-store-root", type=Path)
     parser.add_argument("--write-principal", type=Path)
     parser.add_argument("--write-grant", type=Path)
+    parser.add_argument("--enable-krx-security-resolution", action="store_true")
     parser.add_argument("--market-edition-read-grant", type=Path)
     parser.add_argument("--market-edition-database", type=Path)
     args = parser.parse_args()
@@ -166,9 +174,11 @@ def main() -> int:
             args.historical_transaction_root.resolve() if args.historical_transaction_root else None
         ),
         portfolio_checkpoint_root=args.portfolio_checkpoint_root.resolve() if args.portfolio_checkpoint_root else None,
+        session_exchange_root=args.session_exchange_root.resolve() if args.session_exchange_root else None,
         approval_store_root=args.approval_store_root.resolve() if args.approval_store_root else None,
         write_principal=args.write_principal.resolve() if args.write_principal else None,
         write_grant=args.write_grant.resolve() if args.write_grant else None,
+        enable_krx_security_resolution=args.enable_krx_security_resolution,
         # Keep the configured grant path so the server can observe its replacement or removal.
         market_edition_read_grant=args.market_edition_read_grant,
         market_edition_database=args.market_edition_database,

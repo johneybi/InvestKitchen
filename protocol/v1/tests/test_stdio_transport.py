@@ -133,6 +133,7 @@ def test_tool_catalog_marks_connector_mutations_and_matches_gateway_surface() ->
         "apply_policy_update",
         "preview_opinion_weighting_update",
         "apply_opinion_weighting_update",
+        "resolve_krx_securities",
         "get_market_quote",
         "get_market_ohlcv",
         "get_market_edition",

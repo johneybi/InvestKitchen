@@ -99,6 +99,29 @@ def test_codex_edition_tools_require_codex_opt_in(ssh, edition_access, core_enab
     assert "error" in summary and "error" in evidence
 
 
+@pytest.mark.parametrize("connector_writes", ["disabled", "enabled"])
+def test_codex_retains_configured_operations_with_edition_reads(ssh, edition_access, connector_writes):
+    command, env, env_file = ssh
+    store, grant = edition_access
+    (Path(env["TRADEMIND_STATE_ROOT"]) / "session-exchange").mkdir()
+    _config(env_file, {
+        MODE_KEY: "enabled", GRANT_KEY: grant, STATE_KEY: store.database.parent,
+        "INVESTKITCHEN_CONNECTOR_WRITES": connector_writes,
+        "INVESTKITCHEN_CODEX_MONITOR_WRITES": "enabled",
+        "INVESTKITCHEN_CODEX_SESSION_MATERIALIZATION": "enabled",
+    })
+    result = _run(command, env, _request("tools/list"),
+                  _call("resolve_krx_securities", {"names": ["삼성전자"]}))
+    assert result.returncode == 0, result.stderr
+    listed, resolved = map(json.loads, result.stdout.splitlines())
+    names = _tool_names(listed)
+    assert EDITION_TOOLS <= names
+    operations = {"preview_monitor_update", "apply_monitor_update",
+                  "preview_session_materialization", "apply_session_materialization"}
+    assert names & operations == (operations if connector_writes == "enabled" else set())
+    assert resolved["result"]["structuredContent"]["data"]["results"][0]["status"] == "resolved"
+
+
 def test_ssh_passes_only_operator_argv_to_scrubbed_child(ssh, edition_access, tmp_path):
     command, env, env_file = ssh
     store, grant = edition_access

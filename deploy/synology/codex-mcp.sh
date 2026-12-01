@@ -20,6 +20,8 @@ EDITION_READ=${INVESTKITCHEN_CODEX_MARKET_EDITION_READ:-}
 EDITION_STATE=${INVESTKITCHEN_MARKET_EDITION_STATE_HOST:-}
 EDITION_GRANT=${INVESTKITCHEN_CODEX_MARKET_EDITION_GRANT_HOST_FILE:-}
 CONNECTOR_WRITES=${INVESTKITCHEN_CONNECTOR_WRITES:-}
+MONITOR_WRITES=${INVESTKITCHEN_CODEX_MONITOR_WRITES:-}
+SESSION_MATERIALIZATION=${INVESTKITCHEN_CODEX_SESSION_MATERIALIZATION:-}
 POLICY_WRITES=${INVESTKITCHEN_POLICY_WRITES:-}
 PLAN_WRITES=${INVESTKITCHEN_PLAN_WRITES:-}
 OPINION_WRITES=${INVESTKITCHEN_OPINION_WRITES:-}
@@ -29,7 +31,7 @@ TOSS_ACCOUNT_SECRET_FILE=${INVESTKITCHEN_TOSS_ACCOUNT_SECRET_HOST_FILE:-}
 NHPLUG_ACCOUNT_SECRET_FILE=${INVESTKITCHEN_NHPLUG_ACCOUNT_SECRET_HOST_FILE:-}
 ACCOUNT_SYNC_MAX_AGE_SECONDS=${INVESTKITCHEN_ACCOUNT_SYNC_MAX_AGE_SECONDS:-300}
 
-read_edition_setting() {
+read_literal_setting() {
   value=$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1)
   case "$value" in
     \'*\') value=${value#\'}; value=${value%\'} ;;
@@ -45,9 +47,11 @@ if [ -r "$ENV_FILE" ]; then
   if [ -z "$MARKET_SECRET_FILE" ]; then
     MARKET_SECRET_FILE=$(sed -n 's/^INVESTKITCHEN_TOSS_MARKET_SECRET_HOST_FILE=//p' "$ENV_FILE" | tail -n 1)
   fi
-  [ -n "$EDITION_READ" ] || EDITION_READ=$(read_edition_setting INVESTKITCHEN_CODEX_MARKET_EDITION_READ)
-  [ -n "$EDITION_STATE" ] || EDITION_STATE=$(read_edition_setting INVESTKITCHEN_MARKET_EDITION_STATE_HOST)
-  [ -n "$EDITION_GRANT" ] || EDITION_GRANT=$(read_edition_setting INVESTKITCHEN_CODEX_MARKET_EDITION_GRANT_HOST_FILE)
+  [ -n "$EDITION_READ" ] || EDITION_READ=$(read_literal_setting INVESTKITCHEN_CODEX_MARKET_EDITION_READ)
+  [ -n "$EDITION_STATE" ] || EDITION_STATE=$(read_literal_setting INVESTKITCHEN_MARKET_EDITION_STATE_HOST)
+  [ -n "$EDITION_GRANT" ] || EDITION_GRANT=$(read_literal_setting INVESTKITCHEN_CODEX_MARKET_EDITION_GRANT_HOST_FILE)
+  [ -n "$MONITOR_WRITES" ] || MONITOR_WRITES=$(read_literal_setting INVESTKITCHEN_CODEX_MONITOR_WRITES)
+  [ -n "$SESSION_MATERIALIZATION" ] || SESSION_MATERIALIZATION=$(read_literal_setting INVESTKITCHEN_CODEX_SESSION_MATERIALIZATION)
   [ -n "$CONNECTOR_WRITES" ] || CONNECTOR_WRITES=$(sed -n 's/^INVESTKITCHEN_CONNECTOR_WRITES=//p' "$ENV_FILE" | tail -n 1)
   [ -n "$POLICY_WRITES" ] || POLICY_WRITES=$(sed -n 's/^INVESTKITCHEN_POLICY_WRITES=//p' "$ENV_FILE" | tail -n 1)
   [ -n "$PLAN_WRITES" ] || PLAN_WRITES=$(sed -n 's/^INVESTKITCHEN_PLAN_WRITES=//p' "$ENV_FILE" | tail -n 1)
@@ -69,6 +73,8 @@ TOSS_ACCOUNT_SECRET_FILE=${TOSS_ACCOUNT_SECRET_FILE:-$ROOT/secrets/toss-account-
 NHPLUG_ACCOUNT_SECRET_FILE=${NHPLUG_ACCOUNT_SECRET_FILE:-$ROOT/secrets/nhplug-account-readonly.json}
 export INVESTKITCHEN_ACCOUNT_SYNC="$ACCOUNT_SYNC"
 export INVESTKITCHEN_CONNECTOR_WRITES="$CONNECTOR_WRITES"
+export INVESTKITCHEN_CODEX_MONITOR_WRITES="$MONITOR_WRITES"
+export INVESTKITCHEN_CODEX_SESSION_MATERIALIZATION="$SESSION_MATERIALIZATION"
 export INVESTKITCHEN_POLICY_WRITES="$POLICY_WRITES"
 export INVESTKITCHEN_PLAN_WRITES="$PLAN_WRITES"
 export INVESTKITCHEN_OPINION_WRITES="$OPINION_WRITES"
@@ -95,6 +101,10 @@ case "${EDITION_READ:-disabled}" in
     exit 2
     ;;
 esac
+
+if [ "$CONNECTOR_WRITES" = enabled ] && [ "$SESSION_MATERIALIZATION" = enabled ]; then
+  set -- "$@" --session-exchange-root "$STATE_ROOT/session-exchange"
+fi
 
 for path in \
   "$PERSONAL_DATA_ROOT/personal-data-manifest.json" \
@@ -175,6 +185,12 @@ if connector_writes:
         "preview_portfolio_update",
         "apply_portfolio_update",
     ])
+    if env.get("INVESTKITCHEN_CODEX_MONITOR_WRITES") == "enabled":
+        permissions.append("monitor.update")
+        allowlist.extend(["preview_monitor_update", "apply_monitor_update"])
+    if env.get("INVESTKITCHEN_CODEX_SESSION_MATERIALIZATION") == "enabled":
+        permissions.append("session.materialize")
+        allowlist.extend(["preview_session_materialization", "apply_session_materialization"])
 if account_sync:
     permissions.extend(["account.read", "portfolio.update", "operation.approve"])
     allowlist.extend(["preview_account_sync", "apply_account_sync"])
@@ -284,6 +300,7 @@ set +e
   --write-principal "$WRITE_PRINCIPAL" \
   --write-grant "$WRITE_GRANT" \
   --manifest "$MANIFEST" \
+  --enable-krx-security-resolution \
   $MARKET_ARGS \
   $ACCOUNT_ARGS \
   "$@"
