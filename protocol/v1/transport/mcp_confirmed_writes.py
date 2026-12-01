@@ -357,8 +357,8 @@ class ConfirmedWriteSurface:
                         "approval_state": "awaiting_authenticated_browser_approval",
                         "approval_requirement": {"method": "separate_authenticated_browser_review",
                                                  "approval_url_required": True,
-                                                 "on_approval": ("apply_exact_change" if approval_mode == "approve_and_apply"
-                                                                 else "await_client_apply"),
+                                                 **({"on_approval": "apply_exact_change"}
+                                                    if approval_mode == "approve_and_apply" else {}),
                                                  "model_may_approve": False}}
             pending = next((p for p in self.pending.values() if not p.get("tunnel_draft") and p["identity"] == grant.identity
                             and p["preview_id"] == arguments["preview_id"] and p["apply"] == name), None)
