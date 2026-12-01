@@ -37,6 +37,13 @@ case "${INVESTKITCHEN_MARKET_PROVIDER:-none}" in
     ;;
   *) echo "InvestKitchen HTTP MCP market configuration error" >&2; exit 2 ;;
 esac
+case "${INVESTKITCHEN_MARKET_EDITION_READ:-disabled}" in
+  disabled) ;;
+  enabled)
+    set -- "$@" --market-edition-database /var/lib/investkitchen/market-edition/editions.sqlite
+    ;;
+  *) echo "InvestKitchen HTTP MCP market edition configuration error" >&2; exit 2 ;;
+esac
 if [ "${INVESTKITCHEN_PREFLIGHT_ONLY:-0}" = 1 ]; then
   set -- "$@" --check-config
 fi

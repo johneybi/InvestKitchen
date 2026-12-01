@@ -15,6 +15,10 @@ MANIFEST=${INVESTKITCHEN_INSTANCE_MANIFEST:-$REPO_ROOT/protocol/v1/fixtures/full
 ENV_FILE=${TRADEMIND_RUNTIME_ENV_FILE:-$ROOT/runtime-deploy.env}
 MARKET_PROVIDER=${INVESTKITCHEN_MARKET_PROVIDER:-}
 MARKET_SECRET_FILE=${INVESTKITCHEN_MARKET_SECRET_FILE:-}
+# Codex has its own opt-in and grant. Only the receiver state path is shared with Core.
+EDITION_READ=${INVESTKITCHEN_CODEX_MARKET_EDITION_READ:-}
+EDITION_STATE=${INVESTKITCHEN_MARKET_EDITION_STATE_HOST:-}
+EDITION_GRANT=${INVESTKITCHEN_CODEX_MARKET_EDITION_GRANT_HOST_FILE:-}
 CONNECTOR_WRITES=${INVESTKITCHEN_CONNECTOR_WRITES:-}
 POLICY_WRITES=${INVESTKITCHEN_POLICY_WRITES:-}
 PLAN_WRITES=${INVESTKITCHEN_PLAN_WRITES:-}
@@ -25,6 +29,15 @@ TOSS_ACCOUNT_SECRET_FILE=${INVESTKITCHEN_TOSS_ACCOUNT_SECRET_HOST_FILE:-}
 NHPLUG_ACCOUNT_SECRET_FILE=${INVESTKITCHEN_NHPLUG_ACCOUNT_SECRET_HOST_FILE:-}
 ACCOUNT_SYNC_MAX_AGE_SECONDS=${INVESTKITCHEN_ACCOUNT_SYNC_MAX_AGE_SECONDS:-300}
 
+read_edition_setting() {
+  value=$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1)
+  case "$value" in
+    \'*\') value=${value#\'}; value=${value%\'} ;;
+    \"*\") value=${value#\"}; value=${value%\"} ;;
+  esac
+  printf '%s\n' "$value"
+}
+
 if [ -r "$ENV_FILE" ]; then
   if [ -z "$MARKET_PROVIDER" ]; then
     MARKET_PROVIDER=$(sed -n 's/^INVESTKITCHEN_MARKET_PROVIDER=//p' "$ENV_FILE" | tail -n 1)
@@ -32,6 +45,9 @@ if [ -r "$ENV_FILE" ]; then
   if [ -z "$MARKET_SECRET_FILE" ]; then
     MARKET_SECRET_FILE=$(sed -n 's/^INVESTKITCHEN_TOSS_MARKET_SECRET_HOST_FILE=//p' "$ENV_FILE" | tail -n 1)
   fi
+  [ -n "$EDITION_READ" ] || EDITION_READ=$(read_edition_setting INVESTKITCHEN_CODEX_MARKET_EDITION_READ)
+  [ -n "$EDITION_STATE" ] || EDITION_STATE=$(read_edition_setting INVESTKITCHEN_MARKET_EDITION_STATE_HOST)
+  [ -n "$EDITION_GRANT" ] || EDITION_GRANT=$(read_edition_setting INVESTKITCHEN_CODEX_MARKET_EDITION_GRANT_HOST_FILE)
   [ -n "$CONNECTOR_WRITES" ] || CONNECTOR_WRITES=$(sed -n 's/^INVESTKITCHEN_CONNECTOR_WRITES=//p' "$ENV_FILE" | tail -n 1)
   [ -n "$POLICY_WRITES" ] || POLICY_WRITES=$(sed -n 's/^INVESTKITCHEN_POLICY_WRITES=//p' "$ENV_FILE" | tail -n 1)
   [ -n "$PLAN_WRITES" ] || PLAN_WRITES=$(sed -n 's/^INVESTKITCHEN_PLAN_WRITES=//p' "$ENV_FILE" | tail -n 1)
@@ -56,6 +72,29 @@ export INVESTKITCHEN_CONNECTOR_WRITES="$CONNECTOR_WRITES"
 export INVESTKITCHEN_POLICY_WRITES="$POLICY_WRITES"
 export INVESTKITCHEN_PLAN_WRITES="$PLAN_WRITES"
 export INVESTKITCHEN_OPINION_WRITES="$OPINION_WRITES"
+
+# Replace caller arguments with options derived only from the host configuration.
+set --
+case "${EDITION_READ:-disabled}" in
+  disabled) ;;
+  enabled)
+    if [ -z "$EDITION_STATE" ] || [ -z "$EDITION_GRANT" ]; then
+      echo "InvestKitchen Codex MCP configuration error: incomplete market edition read configuration" >&2
+      exit 2
+    fi
+    EDITION_DB=$EDITION_STATE/editions.sqlite
+    if [ ! -f "$EDITION_DB" ] || [ ! -r "$EDITION_DB" ] || [ ! -s "$EDITION_DB" ] ||
+       [ ! -f "$EDITION_GRANT" ] || [ ! -r "$EDITION_GRANT" ]; then
+      echo "InvestKitchen Codex MCP configuration error: market edition database or grant unreadable" >&2
+      exit 2
+    fi
+    set -- --market-edition-read-grant "$EDITION_GRANT" --market-edition-database "$EDITION_DB"
+    ;;
+  *)
+    echo "InvestKitchen Codex MCP configuration error: unsupported market edition read mode" >&2
+    exit 2
+    ;;
+esac
 
 for path in \
   "$PERSONAL_DATA_ROOT/personal-data-manifest.json" \
@@ -246,7 +285,8 @@ set +e
   --write-grant "$WRITE_GRANT" \
   --manifest "$MANIFEST" \
   $MARKET_ARGS \
-  $ACCOUNT_ARGS
+  $ACCOUNT_ARGS \
+  "$@"
 STATUS=$?
 set -e
 exit "$STATUS"

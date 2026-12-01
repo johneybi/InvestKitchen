@@ -338,6 +338,13 @@ checks. The current private SSH account is a trusted personal operator boundary;
 use a dedicated forced-command SSH key for a hardened Codex-specific boundary.
 See `docs/codex-client-usage.md` for the full operating contract.
 
+For preopen edition reads, set `INVESTKITCHEN_CODEX_MARKET_EDITION_READ=enabled` and
+`INVESTKITCHEN_CODEX_MARKET_EDITION_GRANT_HOST_FILE` in the private launcher configuration.
+Use the existing `INVESTKITCHEN_MARKET_EDITION_STATE_HOST` receiver directory. The Codex grant uses
+the same format as the Core read grant and identifies the instance in the Codex launcher manifest.
+Give the SSH runtime user read access to the dedicated grant and receiver DB and check that its
+receiver directory and DB permissions deny writes. Disable this opt-in to restore the previous Codex tool set.
+
 DSM/Container Manager may bind-mount Compose secrets without applying requested
 `uid`/`gid` metadata. Keep the host secret owned by the same numeric UID/GID used
 for the runtime container and mode `0600`; the runtime user is configurable for

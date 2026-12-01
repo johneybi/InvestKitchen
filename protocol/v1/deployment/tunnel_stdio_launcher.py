@@ -50,6 +50,8 @@ def child_argv(
     approval_store_root: Path | None = None,
     write_principal: Path | None = None,
     write_grant: Path | None = None,
+    market_edition_read_grant: Path | None = None,
+    market_edition_database: Path | None = None,
 ) -> list[str]:
     server = runtime_root / "protocol" / "v1" / "transport" / "mcp_stdio.py"
     argv = [
@@ -99,6 +101,10 @@ def child_argv(
         argv.extend(["--write-principal", str(write_principal)])
     if write_grant is not None:
         argv.extend(["--write-grant", str(write_grant)])
+    if market_edition_read_grant is not None:
+        argv.extend(["--market-edition-read-grant", str(market_edition_read_grant)])
+    if market_edition_database is not None:
+        argv.extend(["--market-edition-database", str(market_edition_database)])
     return argv
 
 
@@ -131,6 +137,8 @@ def main() -> int:
     parser.add_argument("--approval-store-root", type=Path)
     parser.add_argument("--write-principal", type=Path)
     parser.add_argument("--write-grant", type=Path)
+    parser.add_argument("--market-edition-read-grant", type=Path)
+    parser.add_argument("--market-edition-database", type=Path)
     args = parser.parse_args()
     runtime_root = args.runtime_root.resolve()
     argv = child_argv(
@@ -161,6 +169,9 @@ def main() -> int:
         approval_store_root=args.approval_store_root.resolve() if args.approval_store_root else None,
         write_principal=args.write_principal.resolve() if args.write_principal else None,
         write_grant=args.write_grant.resolve() if args.write_grant else None,
+        # Keep the configured grant path so the server can observe its replacement or removal.
+        market_edition_read_grant=args.market_edition_read_grant,
+        market_edition_database=args.market_edition_database,
     )
     os.execve(sys.executable, argv, sanitized_environment())
     return 127

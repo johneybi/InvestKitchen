@@ -19,9 +19,11 @@ from protocol.v1.runtime.strategy_draft import ID_PATTERN, READ_PERMISSION
 
 
 READ_SCOPE = "investkitchen.read"
+MARKET_EDITION_READ_PERMISSION = "market_edition.read"
 ReadPermission = Literal[
     "system.capabilities.read", "portfolio.read", "knowledge.read",
     "market.read", "decision.context.build", "plan.read", "strategy_draft.read",
+    "market_edition.read",
 ]
 
 
@@ -40,6 +42,7 @@ class ReadGrant(BaseModel):
     permissions: tuple[ReadPermission, ...] = Field(min_length=1)
     portfolio_scope: tuple[str, ...] = ()
     strategy_draft_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
+    market_edition_scope_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
 
     @field_validator("portfolio_scope")
     @classmethod
@@ -54,6 +57,12 @@ class ReadGrant(BaseModel):
         if (bool(scope) != (READ_PERMISSION in self.permissions) or len(set(scope)) != len(scope)
                 or any(row.portfolio_id not in self.portfolio_scope for row in scope)):
             raise ValueError("Strategy draft read permission requires explicit portfolio/account pairs")
+        return self
+
+    @model_validator(mode="after")
+    def valid_market_edition_scope(self) -> ReadGrant:
+        if (self.market_edition_scope_id is not None) != (MARKET_EDITION_READ_PERMISSION in self.permissions):
+            raise ValueError("Market edition read permission requires one explicit scope ID")
         return self
 
 
