@@ -1378,6 +1378,28 @@
       "output_contract": "connector-write-result"
     },
     {
+      "name": "resolve_krx_securities",
+      "description": "Resolve explicit Korean security names to canonical KRX symbols using the server-owned read-only security registry.",
+      "read_only": true,
+      "open_world": false,
+      "required_permissions": ["market.read"],
+      "input_schema": {
+        "type": "object",
+        "required": ["names"],
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "maxItems": 30,
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_contract": "krx-security-resolution.v1"
+    },
+    {
       "name": "get_market_quote",
       "description": "Return read-only current quote observations for explicit instrument symbols.",
       "read_only": true,

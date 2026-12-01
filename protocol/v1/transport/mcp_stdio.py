@@ -54,6 +54,7 @@ _TOOL_CAPABILITY = {
     "get_workflow_protocol": None,
     "list_portfolios": None,
     "list_monitors": None,
+    "resolve_krx_securities": None,
     "preview_monitor_update": None,
     "apply_monitor_update": None,
     "preview_session_materialization": None,
@@ -213,9 +214,11 @@ class TradeMindMCPServer:
         tool_authorizer: ToolAuthorizer | None = None,
         market_editions: MarketEditionAccess | None = None,
         tunnel_drafts: TunnelDrafts | None = None,
+        enable_krx_security_resolution: bool = False,
     ) -> None:
         self.gateway = gateway
-        self.router = LocalToolRouter(gateway, catalog=catalog, market_editions=market_editions)
+        self.router = LocalToolRouter(gateway, catalog=catalog, market_editions=market_editions,
+                                      enable_krx_security_resolution=enable_krx_security_resolution)
         # These hooks are the transport/auth integration seam. The local
         # read-only smoke server leaves them unset; a remote deployment can
         # inject a server-side Principal/Grant-bound policy without trusting
@@ -439,6 +442,7 @@ def main() -> int:
     parser.add_argument("--read-only-stores", action="store_true")
     parser.add_argument("--write-principal", type=Path)
     parser.add_argument("--write-grant", type=Path)
+    parser.add_argument("--enable-krx-security-resolution", action="store_true")
     parser.add_argument("--market-edition-read-grant", type=Path)
     parser.add_argument("--market-edition-database", type=Path)
     parser.add_argument("--strategy-draft-config", type=Path)
@@ -520,7 +524,8 @@ def main() -> int:
         sys.stderr.write("TradeMind MCP configuration error\n")
         return 2
     server = TradeMindMCPServer(gateway, catalog=load_tool_catalog(), market_editions=market_editions,
-                                tunnel_drafts=tunnel_drafts)
+                                tunnel_drafts=tunnel_drafts,
+                                enable_krx_security_resolution=args.enable_krx_security_resolution)
     return serve_lines(server, sys.stdin, sys.stdout)
 
 

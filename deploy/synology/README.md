@@ -345,6 +345,13 @@ the same format as the Core read grant and identifies the instance in the Codex 
 Give the SSH runtime user read access to the dedicated grant and receiver DB and check that its
 receiver directory and DB permissions deny writes. Disable this opt-in to restore the previous Codex tool set.
 
+When migrating an existing Codex SSH runtime that already supports monitor edits or
+session materialization, opt in with `INVESTKITCHEN_CODEX_MONITOR_WRITES=enabled`
+or `INVESTKITCHEN_CODEX_SESSION_MATERIALIZATION=enabled` respectively. Both still
+require `INVESTKITCHEN_CONNECTOR_WRITES=enabled` and the existing approval checks.
+Session materialization uses the existing `session-exchange` directory under the
+configured state root. Keep these settings separate from the edition read grant.
+
 DSM/Container Manager may bind-mount Compose secrets without applying requested
 `uid`/`gid` metadata. Keep the host secret owned by the same numeric UID/GID used
 for the runtime container and mode `0600`; the runtime user is configurable for

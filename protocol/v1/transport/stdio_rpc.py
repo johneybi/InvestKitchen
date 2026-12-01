@@ -105,9 +105,11 @@ class LocalToolRouter:
     """Dispatch stable tool names to a ReadOnlyGatewayFacade."""
 
     def __init__(self, gateway: ReadOnlyGatewayFacade, *, catalog: dict[str, Any] | None = None,
-                 market_editions: MarketEditionAccess | None = None) -> None:
+                 market_editions: MarketEditionAccess | None = None,
+                 enable_krx_security_resolution: bool = False) -> None:
         self.gateway = gateway
         self.market_editions = market_editions
+        self.enable_krx_security_resolution = enable_krx_security_resolution
         self.catalog = catalog or load_tool_catalog()
         self.tools = {
             str(tool["name"]): tool
@@ -136,6 +138,9 @@ class LocalToolRouter:
             return self.market_editions is not None and self.market_editions.reader() is not None
         if name == "list_monitors":
             return self.gateway.monitor_reader is not None
+        if name == "resolve_krx_securities":
+            from protocol.v1.runtime.krx_symbol_resolver import REGISTRY_PATH
+            return self.enable_krx_security_resolution and REGISTRY_PATH.is_file()
         if name == "get_knowledge_generation":
             return self.gateway.knowledge_generation_reader is not None
         if name == "get_account_state":
@@ -196,6 +201,12 @@ class LocalToolRouter:
             return self.gateway.list_portfolios()
         if name == "list_monitors":
             return self.gateway.list_monitors(include_disabled=arguments.get("include_disabled", True))
+        if name == "resolve_krx_securities":
+            from protocol.v1.runtime.krx_symbol_resolver import KRXSymbolResolverError, resolve_krx_securities
+            try:
+                return resolve_krx_securities(arguments["names"])
+            except KRXSymbolResolverError as exc:
+                raise RequestError("krx_security_resolution_unavailable", "Unable to resolve KRX security names") from exc
         if name == "preview_monitor_update":
             return self.gateway.preview_monitor_update(arguments["update"])
         if name == "apply_monitor_update":
