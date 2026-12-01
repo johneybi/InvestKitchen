@@ -79,7 +79,7 @@ def package(out):
         (out / "manifest.json").write_text(json.dumps({
             "schema": 1, "repository": os.environ["GITHUB_REPOSITORY"].lower(), "run_id": run_id,
             "workflow_sha": os.environ["GITHUB_SHA"], "target": target, "source_sha": source,
-            "rollback_from": rollback_from, "source_sha256": digest(archive),
+            "rollback_from": os.environ["ROLLBACK_FROM"], "source_sha256": digest(archive),
         }, indent=2) + "\n", encoding="utf-8")
         return
     image = image_ref(target, source, run_id)
