@@ -15,7 +15,7 @@
 set -eu
 
 usage() {
-    printf 'Usage: %s [--verify] [--visudo PATH] [--clients] OPERATOR PYTHON RELEASE_DIR CONFIG\n' "${0##*/}" >&2
+    printf 'Usage: %s [--verify] [--visudo PATH] [--clients | --market-edition] OPERATOR PYTHON RELEASE_DIR CONFIG\n' "${0##*/}" >&2
     exit 64
 }
 
@@ -25,7 +25,10 @@ target=core
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --verify) action=verify; shift ;;
-        --clients) target=clients; shift ;;
+        --clients|--market-edition)
+            [ "$target" = core ] || usage
+            target=${1#--}
+            shift ;;
         --visudo)
             [ "$#" -ge 2 ] || usage
             visudo=$2
@@ -285,20 +288,25 @@ def check_entrypoints(python, release_dir, config_path, target):
     require(sys.version_info >= (3, 10), "Python 3.10 or newer is required")
     trusted(python)
     trusted(release_dir, directory=True)
-    entries = ("deploy-release.py", "install-image.sh", "cutover.sh") if target == "core" else ("deploy-clients.py",)
-    for name in (*entries, "release_common.py", "release_github.py"):
+    entries = {
+        "core": ("deploy-release.py", "install-image.sh", "cutover.sh"),
+        "market-edition": ("deploy-release.py",),
+        "clients": ("deploy-clients.py",),
+    }
+    for name in (*entries[target], "release_common.py", "release_github.py"):
         trusted(str(Path(release_dir) / name))
 
     private(config_path)
 
 
-def validate_config(config):
-    require(isinstance(config, dict) and config.get("target") == "core",
-            "Expected a Core release configuration")
+def validate_config(config, target="core"):
+    require(isinstance(config, dict) and config.get("target") == target,
+            "Release configuration does not match the wrapper target")
     private(config["control_dir"], directory=True)
     private(config["token_file"])
     private(config["env_file"])
-    check_core_data(config["core_root"], config.get("core_data_owner_uid"))
+    if target == "core":
+        check_core_data(config["core_root"], config.get("core_data_owner_uid"))
     config["docker"] = trusted_executable(config["docker"])
     trusted(os.environ["HOME"], directory=True)
     check_system_commands()
@@ -327,16 +335,21 @@ for name in ("release_common", "release_github"):
     module.__file__ = str(source)
     sys.modules[name] = module
     exec(compile(source.read_bytes(), str(source), "exec"), vars(module))
-source = directory / ("deploy-release.py" if target == "core" else "deploy-clients.py")
+source = directory / ("deploy-clients.py" if target == "clients" else "deploy-release.py")
 program = compile(source.read_bytes(), str(source), "exec")
+if target == "market-edition" and operation == "apply":
+    run_id, = parameters
+    require(re.fullmatch(r"[1-9][0-9]{0,18}", run_id) and int(run_id) <= 2**63 - 1,
+            "Expected a positive GitHub workflow run ID")
+    operation, parameters = "poll", ["--run-id", run_id]
 sys.argv[:] = [str(source), config_path, operation, *parameters]
 controller = {"__name__": "_release_controller", "__file__": str(source)}
 exec(program, controller)
-if target == "core":
-    controller["main"](validate_config=validate_config)
-else:
+if target == "clients":
     controller["main"](private=private, trusted=trusted, trusted_executable=trusted_executable,
                        check_core_data=check_core_data)
+else:
+    controller["main"](validate_config=lambda config: validate_config(config, target))
 '''
 
 sudoers = "/etc/sudoers"
@@ -448,8 +461,8 @@ def install(action, operator, launcher, python, release_dir, config_path, visudo
             and pwd.getpwnam(operator).pw_uid == int(local[0][2]),
             "Operator must be an existing non-root local account")
     check_entrypoints(python, release_dir, config_path, target)
-    if target == "core":
-        validate_config(json.loads(Path(config_path).read_text(encoding="utf-8")))
+    if target != "clients":
+        validate_config(json.loads(Path(config_path).read_text(encoding="utf-8")), target)
     sudo, visudo = trusted_executable("/usr/bin/sudo"), trusted_executable(visudo)
     trusted(sudoers)
     trusted(str(policy.parent), directory=True)
@@ -465,8 +478,8 @@ def install(action, operator, launcher, python, release_dir, config_path, visudo
         have_policy = present(policy, rule, 0o440)
         missing = [path for path, content in contents.items() if not present(path, content, 0o755)]
         if action == "verify" or have_policy:
-            require(have_policy and not missing, "The Core wrapper installation is incomplete")
-            require(run(visudo, "-cf", str(policy)).returncode == 0, "Invalid installed Core rule")
+            require(have_policy and not missing, "The release wrapper installation is incomplete")
+            require(run(visudo, "-cf", str(policy)).returncode == 0, "Invalid installed release rule")
             check_policy(operator, sudo, visudo)
             return
 

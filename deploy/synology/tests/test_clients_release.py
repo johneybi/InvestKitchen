@@ -140,7 +140,29 @@ def test_clients_cannot_apply_the_wrong_running_baseline():
     )
     nas = SimpleNamespace(status=lambda: {"pending": None, "current": "a" * 40})
     with pytest.raises(ReleaseError, match="baseline"):
-        ik_release.apply_clients(github, nas, 421, 12)
+        ik_release.apply_exact_release(github, nas, 421, 12, target="clients")
+
+
+def test_receiver_release_checks_the_scoped_run_and_running_image_provenance(capsys):
+    baseline = "a" * 40
+    observations = iter([
+        {"current": baseline, "pending": None},
+        {"current": SOURCE, "previous": baseline, "pending": None, "retry": None,
+         "current_bundle": "run-421", "last_run_id": 421, "last_action": "poll", "last_outcome": "success"},
+    ])
+    requests = []
+    github = SimpleNamespace(
+        run=lambda _: {"status": "completed", "conclusion": "success"},
+        release_pair=lambda run, workflow, target: (
+            requests.append((workflow, target)) or (SOURCE, baseline, SOURCE)
+        ),
+        require_ancestor=lambda *_: None,
+        main_head=lambda: SOURCE,
+    )
+    nas = SimpleNamespace(status=lambda: next(observations), apply=requests.append)
+    ik_release.apply_exact_release(github, nas, 421, 12, target="market-edition")
+    assert requests == [(12, "market-edition"), 421]
+    assert "Verified Synology market-edition" in capsys.readouterr().out
 
 
 def test_failed_live_codex_query_restores_both_launchers(tmp_path, monkeypatch):
