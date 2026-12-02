@@ -15,7 +15,7 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from release_common import CLIENTS, SHA, ReleaseError, require
+from release_common import CLIENTS, INITIAL_TARGETS, RELEASE_TARGETS, SHA, ReleaseError, require
 from release_github import BRANCH, WORKFLOW
 from release_tier import classify_paths
 
@@ -422,7 +422,7 @@ class GitHub:
     def release_pair(self, run, workflow, target="core"):
         workflow_sha = self.identity(run, workflow, WORKFLOW, "workflow_dispatch")
         title = run.get("display_title")
-        baseline = r"[0-9a-f]{40}|none" if target == CLIENTS else r"[0-9a-f]{40}"
+        baseline = r"[0-9a-f]{40}|none" if target in INITIAL_TARGETS else r"[0-9a-f]{40}"
         pattern = rf"Synology {target} ([0-9a-f]{{40}}) from ({baseline})"
         match = re.fullmatch(pattern, title) if isinstance(title, str) else None
         require(match and number(run.get("run_attempt")) == 1, f"Expected a first-attempt {target} release run")
@@ -619,30 +619,31 @@ def apply_release(github, nas, run_id, workflow, *, expected=None):
     print(f"Verified Core {source} from release run {run_id}.", flush=True)
 
 
-def apply_clients(github, nas, run_id, workflow):
+def apply_exact_release(github, nas, run_id, workflow, *, target):
+    action = "apply" if target == CLIENTS else "poll"
     run = github.run(run_id)
-    source, baseline, workflow_sha = github.release_pair(run, workflow, CLIENTS)
+    source, baseline, workflow_sha = github.release_pair(run, workflow, target)
     require(successful(run, f"Release run {run_id}"), "Release run has not completed successfully")
     github.require_ancestor(workflow_sha, github.main_head())
     github.require_ancestor(source, workflow_sha)
     before = nas.status()
-    if before["current"] != source or not verify_applied_run(before, run_id, "apply"):
+    if before["current"] != source or not verify_applied_run(before, run_id, action):
         recoverable = before["pending"] is None or before.get("last_run_id") == run_id
         require(recoverable and (before["current"] or "none") == baseline,
-                "NAS clients baseline does not match the release. Review status before applying")
+                f"NAS {target} baseline does not match the release. Review status before applying")
         try:
             nas.apply(run_id)
         except ReleaseError as error:
             observed = nas.status()
-            require(observed.get("last_outcome") != "rolled_back",
-                    f"NAS clients reverted release run {run_id}. Review the reported status before retrying")
+            reverted = observed.get("last_outcome") == "rolled_back" or observed.get("last_message") == "cutover_recovered"
+            require(not reverted, f"NAS {target} reverted release run {run_id}. Review status before retrying")
             raise error
     observed = nas.status()
     require(observed["current"] == source and observed["previous"] == (None if baseline == "none" else baseline)
             and observed["pending"] is None and observed["retry"] is None
-            and verify_applied_run(observed, run_id, "apply"),
-            f"NAS clients did not confirm release run {run_id}")
-    print(f"Verified Synology clients {source} from release run {run_id}.", flush=True)
+            and verify_applied_run(observed, run_id, action),
+            f"NAS {target} did not confirm release run {run_id}")
+    print(f"Verified Synology {target} {source} from release run {run_id}.", flush=True)
 
 
 def ship(github, nas, pr, dry_run):
@@ -713,12 +714,12 @@ def main(argv=None):
     tier.add_argument("paths", nargs="*")
     tier.add_argument("--pr", type=positive_id, metavar="N")
     status = commands.add_parser("status", help="read the deployment status on the NAS")
-    status.add_argument("--target", choices=("core", CLIENTS), default="core")
+    status.add_argument("--target", choices=sorted(RELEASE_TARGETS), default="core")
     ship_cmd = commands.add_parser("ship", help="preflight and ship an open Tier 1 PR")
     ship_cmd.add_argument("pr", type=positive_id, metavar="PR")
     ship_cmd.add_argument("--dry-run", action="store_true")
     apply_cmd = commands.add_parser("apply", help="apply an existing successful, approved release run")
-    apply_cmd.add_argument("--target", choices=("core", CLIENTS), default="core")
+    apply_cmd.add_argument("--target", choices=sorted(RELEASE_TARGETS), default="core")
     apply_cmd.add_argument("--run-id", type=positive_id, required=True, metavar="ID")
     args = parser.parse_args(argv)
     if args.command == "tier" and args.pr is not None and args.paths:
@@ -731,7 +732,8 @@ def main(argv=None):
 
     try:
         github = GitHub(args.repo)
-        nas = Nas(args.nas, target=CLIENTS) if getattr(args, "target", "core") == CLIENTS else Nas(args.nas)
+        target = getattr(args, "target", "core")
+        nas = Nas(args.nas) if target == "core" else Nas(args.nas, target=target)
         if args.command == "tier":
             paths = args.paths if args.pr is None else github.pull_paths(args.pr, github.pull(args.pr))
             report_tier(paths)
@@ -741,10 +743,10 @@ def main(argv=None):
             ship(github, nas, args.pr, args.dry_run)
         else:
             workflow = github.workflow(WORKFLOW)
-            if args.target == CLIENTS:
-                apply_clients(github, nas, args.run_id, workflow)
-            else:
+            if target == "core":
                 apply_release(github, nas, args.run_id, workflow)
+            else:
+                apply_exact_release(github, nas, args.run_id, workflow, target=target)
     except ReleaseError as error:
         parser.exit(1, f"{error}\n")
 

@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -518,7 +519,10 @@ def test_sudo_verification_checks_noninteractive_execution(installer_source, arg
 
 @pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None,
                     reason="The NAS wrappers require a POSIX shell")
-@pytest.mark.parametrize("target,action", (("core", "status"), ("core", "poll"), ("clients", "apply")))
+@pytest.mark.parametrize("target,action", (
+    ("core", "status"), ("core", "poll"), ("clients", "apply"),
+    ("market-edition", "status"), ("market-edition", "apply"),
+))
 def test_generated_wrappers_reject_all_arguments(tmp_path, target, action, installer_source):
     installer = SYNOL / "install-ondemand-wrappers.sh"
     # Load only the renderer so this test never runs the root installer.
@@ -547,6 +551,28 @@ def test_generated_wrappers_reject_all_arguments(tmp_path, target, action, insta
     for arguments in (["--run-id", "1"], [""], ["poll"]):
         result = subprocess.run(["sh", str(wrapper), *arguments], check=False, capture_output=True)
         assert result.returncode == 64
+
+
+def test_receiver_wrapper_translates_only_a_pinned_apply_to_poll(installer_source, tmp_path, monkeypatch):
+    embedded = installer_source.split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
+    loader, = (node.value for node in ast.parse(embedded).body
+               if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+               and node.targets[0].id == "run_release")
+    for name in ("release_common", "release_github"):
+        (tmp_path / (name + ".py")).touch()
+        monkeypatch.setitem(sys.modules, name, importlib.import_module(name))
+    program = tmp_path / "deploy-release.py"
+    program.write_text("import sys\ndef main(*, validate_config):\n    sys.argv[0] = repr(sys.argv[1:])\n",
+                       encoding="utf-8")
+    namespace = {
+        "sys": sys, "Path": Path, "re": re,
+        "check_entrypoints": lambda *args: None,
+        "require": sys.modules["release_common"].require,
+    }
+    monkeypatch.setattr(sys, "argv", ["loader", "/python", str(tmp_path), "/private/receiver.json",
+                                     "apply", "market-edition", "421"])
+    exec(ast.literal_eval(loader), namespace)
+    assert ast.literal_eval(sys.argv[0]) == ["/private/receiver.json", "poll", "--run-id", "421"]
 
 
 def test_ship_waits_for_successful_hosted_pr_ci_before_merge(release_services, capsys):

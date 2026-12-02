@@ -103,7 +103,21 @@ GitHub 릴리스에서는 `Synology release`의 `market-edition` 대상을 명�
 `source_sha`에는 보호된 main의 검토된 커밋을, `rollback_from`에는 검증한 현재 수신기 SHA를
 입력한다. `none`은 수신기를 처음 설치할 때만 사용한다. 수신기 산출물은 격리 Compose에서
 서명 승인과 재시작 후 접수증을 대조한 뒤 게시된다. 기존 수신기는 전용 제어 설정으로 `adopt`한
-다음 해당 릴리스의 run ID를 지정해 `poll --run-id`로 적용한다. Core의 제어 설정과 분리한다.
+다음 승인된 릴리스의 run ID로 적용한다. Core의 제어 설정과 분리한다.
+
+최초 한 번 NAS 관리자가 현재 이미지와 Compose 구성을 복귀 기준으로 검증하고,
+수신기 전용 root 소유 설정으로 `deploy-release.py CONFIG adopt`를 실행한다.
+그 뒤 기존 Synology 설치기에 `--market-edition`을 지정해 같은 설정을 등록한다.
+설치기는 root 전용 Python·릴리스 도구·환경·제어 디렉터리를 확인하고 지정 운영자에게
+인자 없는 상태 조회와 적용 명령만 허용한다. 적용 명령은 표준 입력으로 실행 ID 하나를 받고
+워크플로, 승인된 실행자, 아티팩트, 현재 복귀 SHA를 검증한다.
+
+```sh
+sh install-ondemand-wrappers.sh --market-edition --visudo "$VISUDO" \
+  "$OPERATOR" "$PYTHON" "$RELEASE_TOOLS" "$RECEIVER_CONFIG"
+python deploy/synology/ik_release.py status --target market-edition
+python deploy/synology/ik_release.py apply --target market-edition --run-id "$RUN_ID"
+```
 
 ```sh
 docker compose --project-name investkitchen-market-edition --env-file "$prod_env" \
