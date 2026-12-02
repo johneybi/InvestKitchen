@@ -1,4 +1,4 @@
-"""Private, mutually authenticated HTTPS entry point for KR preopen editions."""
+"""Private, mutually authenticated HTTPS entry point for KR market editions."""
 
 import argparse
 import base64
@@ -31,16 +31,31 @@ POLICY_FIELDS = {
 class PublishApproval:
     """Check the current NAS-operator-signed grant on each authorization."""
 
-    def __init__(self, policy, trust_key, instance_id):
-        self.policy = policy
+    def __init__(self, policy, trust_key, instance_id, *, intraday_policy=None):
+        self.policies = {"preopen": policy}
+        if intraday_policy is not None:
+            self.policies["intraday"] = intraday_policy
         self.key = load_pem_public_key(trust_key.read_bytes())
         if not isinstance(self.key, Ed25519PublicKey):
             raise ValueError("expected the operator's Ed25519 public key")
         self.instance_id = instance_id
 
-    def __call__(self, certificate):
+    def for_certificate(self, certificate):
+        authorize = partial(self, certificate)
+        for kind in self.policies:
+            try:
+                authorize(kind)
+            except IngestError:
+                continue
+            return authorize
+        raise IngestError(403, "publish_not_authorized")
+
+    def __call__(self, certificate, kind="preopen"):
         try:
-            with self.policy.open("rb") as stream:
+            policy = self.policies.get(kind)
+            if policy is None:
+                raise ValueError("unconfigured edition kind")
+            with policy.open("rb") as stream:
                 envelope = decode_object(stream.read(16385))
             if set(envelope) != {"policy", "signature"}:
                 raise ValueError("unexpected approval wrapper")
@@ -59,7 +74,7 @@ class PublishApproval:
                     or grant["active"] is not True or not ids_valid
                     or grant["instance_id"] != self.instance_id
                     or (grant["action"], grant["market"], grant["kind"]) !=
-                    ("market_edition.publish", "KR", "preopen")
+                    ("market_edition.publish", "KR", kind)
                     or grant["certificate_sha256"] != sha256(certificate).hexdigest()
                     or not starts <= now < expires):
                 raise ValueError("inactive or out-of-scope grant")
@@ -88,8 +103,7 @@ class MarketEditionHandler(BaseHTTPRequestHandler):
             if not route:
                 raise IngestError(404, "not_found")
             cert = self.connection.getpeercert(binary_form=True)
-            authorize = partial(self.server.approval, cert)
-            authorize()
+            authorize = self.server.approval.for_certificate(cert)
             statuses = self.headers.get_all("Content-Length", [])
             if (self.headers.get_all("Content-Type") != ["application/json"]
                     or "Content-Encoding" in self.headers or "Transfer-Encoding" in self.headers
@@ -102,7 +116,7 @@ class MarketEditionHandler(BaseHTTPRequestHandler):
             if len(hashes) != 1 or not re.fullmatch(r"[0-9a-f]{64}", hashes[0]):
                 raise IngestError(400, "invalid_payload_hash")
             raw = self._read_body(size)
-            status, payload = self.server.store.accept(route[1], hashes[0], raw, authorize)
+            status, payload = self.server.store.accept_scoped(route[1], hashes[0], raw, authorize)
         except IngestError as exc:
             status, payload = exc.status, exc.payload
         except (sqlite3.Error, OSError):
@@ -153,6 +167,7 @@ def main():
     parser.add_argument("--instance-id", required=True)
     for field in ("db", "server-cert", "server-key", "publisher-ca", "operator-key", "policy"):
         parser.add_argument("--" + field, required=True, type=Path)
+    parser.add_argument("--intraday-policy", type=Path, help="Separate operator-signed intraday approval")
     args = parser.parse_args()
     if args.bind == "0.0.0.0" and not args.container_network:
         parser.error("a specific listen address is required")
@@ -168,7 +183,7 @@ def main():
     context.verify_flags |= ssl.VERIFY_X509_STRICT
     context.load_cert_chain(args.server_cert, args.server_key)
     context.load_verify_locations(cafile=str(args.publisher_ca))
-    approval = PublishApproval(args.policy, args.operator_key, args.instance_id)
+    approval = PublishApproval(args.policy, args.operator_key, args.instance_id, intraday_policy=args.intraday_policy)
     store = MarketEditionStore(args.db)
     store.initialize()
     with MarketEditionHTTPS((args.bind, args.port), context, store, approval) as server:

@@ -89,10 +89,21 @@ PY
 하며 전체 인터페이스 또는 공개 프록시에는 게시하지 않는다. NAS 방화벽에서
 Windows가 쓰는 내부 연결만 허용하는지 확인한다.
 
+장중판 수신에는 같은 신뢰 디렉터리의 `publish-intraday-approval.json`에 별도 운영자 서명이 필요하다.
+발행 범위·발행자·수신기 인스턴스·인증서를 지정하고 정책의 `kind`를 `intraday`로 둔다.
+장중판은 이미 접수된 같은 시장·거래일·자료 범위의 장전판 ID를 기준으로 지정한다.
+장중 정정판은 최초 장중판의 장전 기준판을 유지한다. 장중 정책 없이 시작하면 장전 수신만 허용된다.
+
 기존 배포 설정·이미지·백업을 확인하고, 전용 DB가 이미 있으면 SQLite의 backup API로
 일관 백업을 만든다. 읽기 전용 연결에 `immutable`을 사용하거나 라이브 DB 파일을
 단독 복사하지 않는다. 운영 DB에 기존 판이 있으면 그대로 사용한다. 테스트 프로젝트와
 다른 이름으로 배포한다.
+
+GitHub 릴리스에서는 `Synology release`의 `market-edition` 대상을 명시적으로 선택한다.
+`source_sha`에는 보호된 main의 검토된 커밋을, `rollback_from`에는 검증한 현재 수신기 SHA를
+입력한다. `none`은 수신기를 처음 설치할 때만 사용한다. 수신기 산출물은 격리 Compose에서
+서명 승인과 재시작 후 접수증을 대조한 뒤 게시된다. 기존 수신기는 전용 제어 설정으로 `adopt`한
+다음 해당 릴리스의 run ID를 지정해 `poll --run-id`로 적용한다. Core의 제어 설정과 분리한다.
 
 ```sh
 docker compose --project-name investkitchen-market-edition --env-file "$prod_env" \

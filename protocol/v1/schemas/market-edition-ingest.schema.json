@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:investkitchen:market-edition-ingest:v1",
-  "title": "InvestKitchen pre-open market edition upload v1",
+  "title": "InvestKitchen market edition upload v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "edition_id", "market", "trade_date", "kind", "parent_edition_id", "source_cutoff_at", "published_at", "snapshot", "report"],
@@ -10,13 +10,17 @@
     "edition_id": {"$ref": "#/$defs/id"},
     "market": {"const": "KR"},
     "trade_date": {"type": "string", "format": "date"},
-    "kind": {"const": "preopen"},
+    "kind": {"enum": ["preopen", "intraday"]},
     "parent_edition_id": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+    "baseline_edition_id": {"$ref": "#/$defs/id"},
     "source_cutoff_at": {"$ref": "#/$defs/timestamp"},
     "published_at": {"$ref": "#/$defs/timestamp"},
     "snapshot": {"$ref": "#/$defs/snapshot"},
     "report": {"$ref": "#/$defs/report"}
   },
+  "if": {"properties": {"kind": {"const": "intraday"}}},
+  "then": {"required": ["baseline_edition_id"]},
+  "else": {"not": {"required": ["baseline_edition_id"]}},
   "$defs": {
     "id": {"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
     "timestamp": {

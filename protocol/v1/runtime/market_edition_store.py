@@ -203,12 +203,31 @@ class MarketEditionStore:
                     raise IngestError(422, "evidence_page_too_large")
 
     def accept(self, path_id, digest, raw, authorize):
+        """Commit a preopen upload through the original preopen authorization interface."""
         grant = authorize()
         payload = self._validate(path_id, digest, raw)
+        if payload["kind"] != "preopen":
+            raise IngestError(403, "publish_not_authorized")
+        return self._accept_grant(payload, digest, raw, grant, authorize)
+
+    def accept_scoped(self, path_id, digest, raw, authorize):
+        """Commit an upload authorized for its exact edition kind."""
+        payload = self._validate(path_id, digest, raw)
+        kind = payload["kind"]
+
+        def current_grant():
+            return authorize(kind)
+
+        grant = current_grant()
+        if not isinstance(grant, dict) or grant.get("kind") != kind:
+            raise IngestError(403, "publish_not_authorized")
+        return self._accept_grant(payload, digest, raw, grant, current_grant)
+
+    def _accept_grant(self, payload, digest, raw, grant, current_grant):
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             status, receipt = self._commit_rows(db, grant, payload, digest, raw)
-            if authorize() != grant:
+            if current_grant() != grant:
                 raise IngestError(403, "grant_changed")
         return status, receipt
 
@@ -228,7 +247,7 @@ class MarketEditionStore:
 
         stream = tuple(payload[key] for key in STREAM_FIELDS)
         head = db.execute(
-            "SELECT edition_id, revision, cutoff FROM editions WHERE scope_id=? AND market=? "
+            "SELECT edition_id, revision, cutoff, payload FROM editions WHERE scope_id=? AND market=? "
             "AND trade_date=? AND kind=? ORDER BY revision DESC LIMIT 1", (scope, *stream),
         ).fetchone()
         head_id = head["edition_id"] if head else None
@@ -238,6 +257,17 @@ class MarketEditionStore:
         cutoff = payload["source_cutoff_at"]
         if head and _instant(cutoff) < _instant(head["cutoff"]):
             raise IngestError(422, "cutoff_before_parent")
+
+        if payload["kind"] == "intraday":
+            baseline = payload["baseline_edition_id"]
+            if head and json.loads(head["payload"])["baseline_edition_id"] != baseline:
+                raise IngestError(409, "baseline_conflict")
+            if db.execute(
+                "SELECT 1 FROM editions WHERE scope_id=? AND edition_id=? AND market=? "
+                "AND trade_date=? AND kind='preopen'",
+                (scope, baseline, payload["market"], payload["trade_date"]),
+            ).fetchone() is None:
+                raise IngestError(422, "invalid_baseline")
 
         snapshot = payload["snapshot"]
         snapshot_id = snapshot["snapshot_id"]

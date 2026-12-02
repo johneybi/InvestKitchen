@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "edition_id": "11000000-0000-4000-8000-000000000001",
+  "market": "KR",
+  "trade_date": "2026-11-20",
+  "kind": "preopen",
+  "parent_edition_id": null,
+  "source_cutoff_at": "2026-11-20T07:00:00+09:00",
+  "published_at": "2026-11-20T07:04:00+09:00",
+  "snapshot": {
+    "snapshot_id": "21000000-0000-4000-8000-000000000001",
+    "scope": "합성 KRX 장전 후보",
+    "screened_count": 2,
+    "coverage": "complete",
+    "gaps": [],
+    "sources": [{
+      "source_id": "preopen",
+      "publisher": "Fixture",
+      "title": "합성 장전 관측",
+      "known_at": "2026-11-20T06:55:00+09:00",
+      "excerpt": "장전 후보 두 종목을 선정했다.",
+      "document_ref": "fixture-kr-preopen"
+    }]
+  },
+  "report": {
+    "title": "합성 장전판",
+    "summary": "개장 뒤 두 후보의 상대 강도를 확인한다.",
+    "themes": [],
+    "body_markdown": "## 장전 후보\n\n개장 후 두 후보의 시초가 대비 수익률을 비교한다.",
+    "candidates": [
+      {"candidate_id": "KRX:000001", "name": "Fixture B", "status": "priority", "reason": "장전 1번", "recheck": "시초가 대비 수익률", "evidence": [{"type": "fact", "text": "합성 관측 대상 B", "source_ids": ["preopen"]}]},
+      {"candidate_id": "KRX:000002", "name": "Fixture A", "status": "watch", "reason": "장전 2번", "recheck": "시초가 대비 수익률", "evidence": [{"type": "fact", "text": "합성 관측 대상 A", "source_ids": ["preopen"]}]}
+    ]
+  }
+}

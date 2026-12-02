@@ -41,3 +41,5 @@ services:
       - /trust/operator-public.pem
       - --policy
       - /trust/publish-approval.json
+      - --intraday-policy
+      - /trust/publish-intraday-approval.json
