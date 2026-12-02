@@ -43,9 +43,13 @@ def test_packaged_receiver_replays_signed_receipts_after_recreate(tmp_path, edit
         (client / filename).replace(trust / filename)
     operator = Ed25519PrivateKey.generate()
     (trust / "operator-public.pem").write_bytes(operator.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+    intraday_operator = Ed25519PrivateKey.generate()
+    (trust / "intraday-operator-public.pem").write_bytes(
+        intraday_operator.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
     now = datetime.now(timezone.utc)
 
-    def approve(kind, filename):
+    def approve(kind, filename, signer):
         payload = encode({
             "policy_id": f"fixture-{kind}", "version": 1, "active": True, "instance_id": "fixture",
             "action": "market_edition.publish", "market": "KR", "kind": kind,
@@ -54,9 +58,9 @@ def test_packaged_receiver_replays_signed_receipts_after_recreate(tmp_path, edit
             "not_before": (now - timedelta(minutes=1)).isoformat(), "expires_at": (now + timedelta(hours=1)).isoformat(),
         })
         (trust / filename).write_bytes(encode({"policy": b64encode(payload).decode(),
-                                               "signature": b64encode(operator.sign(payload)).decode()}))
+                                               "signature": b64encode(signer.sign(payload)).decode()}))
 
-    approve("preopen", "publish-approval.json")
+    approve("preopen", "publish-approval.json", operator)
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -103,7 +107,9 @@ def test_packaged_receiver_replays_signed_receipts_after_recreate(tmp_path, edit
 
     config = json.loads(docker(*cli, "config", "--format", "json"))
     assert set(config["services"]) == {"market-edition"}
-    intraday_enabled = "--intraday-policy" in config["services"]["market-edition"]["command"]
+    command = config["services"]["market-edition"]["command"]
+    intraday_enabled = "--intraday-policy" in command
+    separate_operator = "--intraday-operator-key" in command
     docker("load", "-i", str(archive))
     try:
         initial = start()
@@ -115,7 +121,11 @@ def test_packaged_receiver_replays_signed_receipts_after_recreate(tmp_path, edit
             intraday.update(edition_id="30000000-0000-4000-8000-000000000001", kind="intraday",
                             baseline_edition_id=edition["edition_id"])
             assert publish(intraday) == (403, {"error": "publish_not_authorized"})
-            approve("intraday", "publish-intraday-approval.json")
+            if separate_operator:
+                assert command[command.index("--intraday-operator-key") + 1] == "/trust/intraday-operator-public.pem"
+                approve("intraday", "publish-intraday-approval.json", operator)
+                assert publish(intraday) == (403, {"error": "publish_not_authorized"})
+            approve("intraday", "publish-intraday-approval.json", intraday_operator if separate_operator else operator)
             status, receipt = publish(intraday)
             assert status == 201 and receipt["payload_sha256"] == sha256(encode(intraday)).hexdigest()
             known_receipts.append((intraday, receipt))

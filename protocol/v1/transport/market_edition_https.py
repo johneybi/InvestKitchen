@@ -28,16 +28,28 @@ POLICY_FIELDS = {
 }
 
 
+def _load_operator_key(path):
+    key = load_pem_public_key(path.read_bytes())
+    if not isinstance(key, Ed25519PublicKey):
+        raise ValueError("expected the operator's Ed25519 public key")
+    return key
+
+
 class PublishApproval:
     """Check the current NAS-operator-signed grant on each authorization."""
 
-    def __init__(self, policy, trust_key, instance_id, *, intraday_policy=None):
-        self.policies = {"preopen": policy}
+    def __init__(self, policy, trust_key, instance_id, *, intraday_policy=None, intraday_operator_key=None):
+        preopen_key = _load_operator_key(trust_key)
+        self.policies = {"preopen": (policy, preopen_key)}
         if intraday_policy is not None:
-            self.policies["intraday"] = intraday_policy
-        self.key = load_pem_public_key(trust_key.read_bytes())
-        if not isinstance(self.key, Ed25519PublicKey):
-            raise ValueError("expected the operator's Ed25519 public key")
+            intraday_key = preopen_key
+            if intraday_operator_key is not None:
+                try:
+                    intraday_key = _load_operator_key(intraday_operator_key)
+                except FileNotFoundError:
+                    if intraday_operator_key.is_symlink():
+                        raise
+            self.policies["intraday"] = (intraday_policy, intraday_key)
         self.instance_id = instance_id
 
     def for_certificate(self, certificate):
@@ -52,15 +64,16 @@ class PublishApproval:
 
     def __call__(self, certificate, kind="preopen"):
         try:
-            policy = self.policies.get(kind)
-            if policy is None:
+            approval = self.policies.get(kind)
+            if approval is None:
                 raise ValueError("unconfigured edition kind")
+            policy, key = approval
             with policy.open("rb") as stream:
                 envelope = decode_object(stream.read(16385))
             if set(envelope) != {"policy", "signature"}:
                 raise ValueError("unexpected approval wrapper")
             raw = base64.b64decode(envelope["policy"], validate=True)
-            self.key.verify(base64.b64decode(envelope["signature"], validate=True), raw)
+            key.verify(base64.b64decode(envelope["signature"], validate=True), raw)
             grant = decode_object(raw)
             if set(grant) != POLICY_FIELDS:
                 raise ValueError("unexpected approval fields")
@@ -168,7 +181,10 @@ def main():
     for field in ("db", "server-cert", "server-key", "publisher-ca", "operator-key", "policy"):
         parser.add_argument("--" + field, required=True, type=Path)
     parser.add_argument("--intraday-policy", type=Path, help="Separate operator-signed intraday approval")
+    parser.add_argument("--intraday-operator-key", type=Path, help="Ed25519 public key for intraday approval, if installed")
     args = parser.parse_args()
+    if args.intraday_operator_key is not None and args.intraday_policy is None:
+        parser.error("--intraday-operator-key requires --intraday-policy")
     if args.bind == "0.0.0.0" and not args.container_network:
         parser.error("a specific listen address is required")
     try:
@@ -183,7 +199,8 @@ def main():
     context.verify_flags |= ssl.VERIFY_X509_STRICT
     context.load_cert_chain(args.server_cert, args.server_key)
     context.load_verify_locations(cafile=str(args.publisher_ca))
-    approval = PublishApproval(args.policy, args.operator_key, args.instance_id, intraday_policy=args.intraday_policy)
+    approval = PublishApproval(args.policy, args.operator_key, args.instance_id,
+                               intraday_policy=args.intraday_policy, intraday_operator_key=args.intraday_operator_key)
     store = MarketEditionStore(args.db)
     store.initialize()
     with MarketEditionHTTPS((args.bind, args.port), context, store, approval) as server:

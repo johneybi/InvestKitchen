@@ -32,15 +32,23 @@ def _accept(store, raw, *, scope="research"):
                                lambda kind: {**grant(), "kind": kind, "scope_id": scope})
 
 
-@pytest.fixture
-def signed_intake(tmp_path, store):
+@pytest.fixture(params=["shared", "separate"])
+def signed_intake(tmp_path, store, request):
     publisher = certificates(tmp_path)
     key = Ed25519PrivateKey.generate()
     public_key = tmp_path / "operator.pem"
     public_key.write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+    intraday_key = key
+    intraday_public = tmp_path / "intraday-operator.pem"
+    if request.param == "separate":
+        intraday_key = Ed25519PrivateKey.generate()
+        intraday_public.write_bytes(
+            intraday_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+        )
     paths = {kind: tmp_path / f"{kind}.json" for kind in ("preopen", "intraday")}
+    signers = {"preopen": key, "intraday": intraday_key}
 
-    def approve(file_kind, **updates):
+    def approve(file_kind, *, signer=None, **updates):
         now = datetime.now(timezone.utc)
         policy = {
             **grant(), "kind": file_kind, "policy_id": f"fixture-{file_kind}", "version": 1, "active": True,
@@ -50,8 +58,9 @@ def signed_intake(tmp_path, store):
             "expires_at": (now + timedelta(minutes=5)).isoformat(),
         }
         raw = encode({**policy, **updates})
+        signer_key = signers[signer or file_kind]
         paths[file_kind].write_bytes(encode({
-            "policy": b64encode(raw).decode(), "signature": b64encode(key.sign(raw)).decode(),
+            "policy": b64encode(raw).decode(), "signature": b64encode(signer_key.sign(raw)).decode(),
         }))
 
     server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -60,7 +69,8 @@ def signed_intake(tmp_path, store):
     server_tls.verify_mode = ssl.CERT_REQUIRED
     client_tls = ssl.create_default_context(cafile=str(tmp_path / "ca.pem"))
     client_tls.load_cert_chain(tmp_path / "publisher.pem", tmp_path / "publisher-key.pem")
-    approval = PublishApproval(paths["preopen"], public_key, "fixture", intraday_policy=paths["intraday"])
+    approval = PublishApproval(paths["preopen"], public_key, "fixture", intraday_policy=paths["intraday"],
+                               intraday_operator_key=intraday_public)
     with MarketEditionHTTPS(("127.0.0.1", 0), server_tls, store, approval) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -75,14 +85,14 @@ def signed_intake(tmp_path, store):
                 return response.status, json.loads(response.read())
 
         try:
-            yield put, approve, paths
+            yield put, approve, paths, request.param == "separate"
         finally:
             server.shutdown()
             thread.join(timeout=5)
 
 
 def test_signed_kinds_preserve_exact_intraday_bytes_and_receipts(signed_intake, uploads, store):
-    put, approve, paths = signed_intake
+    put, approve, paths, separate_keys = signed_intake
     correction = json.loads(uploads[2])
     denied = (403, {"error": "publish_not_authorized"})
     approve("preopen")
@@ -90,6 +100,14 @@ def test_signed_kinds_preserve_exact_intraday_bytes_and_receipts(signed_intake, 
     assert put(uploads[1]) == denied
     paths["intraday"].write_bytes(paths["preopen"].read_bytes())
     assert put(uploads[1]) == denied
+
+    if separate_keys:
+        approve("intraday", signer="preopen")
+        assert put(uploads[1]) == denied
+        approve("preopen", signer="intraday")
+        assert put(uploads[0]) == denied
+        approve("preopen")
+        assert put(uploads[0])[0] == 200
 
     approve("intraday")
     paths["preopen"].unlink()
