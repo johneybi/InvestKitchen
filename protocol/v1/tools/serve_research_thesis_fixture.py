@@ -1,0 +1,199 @@
+"""Serve the synthetic T31 fixture on loopback with temporary credentials and state."""
+
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+
+from cryptography.hazmat.primitives.asymmetric import rsa
+import jwt
+from starlette.testclient import TestClient
+import uvicorn
+
+from protocol.v1.runtime.research_thesis_store import ResearchThesisStore, timestamp
+from protocol.v1.security.oauth_resource import (
+    JWTTokenVerifier, OAuthResourceConfig, READ_SCOPE, THESIS_ACCOUNT_WRITE_PERMISSION,
+    THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION, THESIS_WRITE_SCOPE,
+)
+from protocol.v1.transport.research_thesis_http import API, create_research_thesis_app
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+ISSUER = "https://auth.example.test/"
+RESOURCE = "https://research.example.test/mcp"
+HOLDER = "synthetic:holder"
+REQUESTER = "synthetic:requester"
+SCOPE = "synthetic:research"
+OTHER_SCOPE = "synthetic:research-other"
+
+
+def load_fixture(name):
+    return json.loads((FIXTURES / f"research-thesis.{name}.json").read_text(encoding="utf-8"))
+
+
+def create_fixture(database, origin, *, clock=time.time):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwks = {"keys": [{**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key())),
+                      "kid": "synthetic-research", "alg": "RS256", "use": "sig"}]}
+    grants = []
+    identities = (
+        ("writer", SCOPE, [HOLDER], [THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION, THESIS_ACCOUNT_WRITE_PERMISSION]),
+        ("holder", SCOPE, [HOLDER], [THESIS_READ_PERMISSION]),
+        ("requester", SCOPE, [REQUESTER], [THESIS_READ_PERMISSION]),
+        ("other", OTHER_SCOPE, [REQUESTER], [THESIS_READ_PERMISSION]),
+        ("account-writer", SCOPE, [REQUESTER], [THESIS_READ_PERMISSION, THESIS_ACCOUNT_WRITE_PERMISSION]),
+        ("unentitled", None, [], ["market.read"]),
+    )
+    for subject, scope, accounts, permissions in identities:
+        grants.append({"subject": subject, "client_id": "synthetic-t31-browser" if "writer" in subject else "synthetic-t31-reader",
+                       "permissions": permissions, "research_thesis_scope_id": scope,
+                       "research_thesis_account_ids": accounts})
+    config = OAuthResourceConfig(issuer_url=ISSUER, resource_url=RESOURCE, grants=grants)
+    verifier = JWTTokenVerifier(config, jwks)
+    store = ResearchThesisStore(database, clock=clock)
+    store.initialize()
+
+    def bearer(subject, **overrides):
+        grant = next(grant for grant in config.grants if grant.subject == subject)
+        scope = READ_SCOPE + (" " + THESIS_WRITE_SCOPE if "writer" in subject else "")
+        now = int(time.time())
+        payload = {"sub": subject, "client_id": grant.client_id, "iss": ISSUER, "aud": RESOURCE,
+                   "scope": scope, "iat": now, "exp": now + 3600, **overrides}
+        return jwt.encode(payload, key, algorithm="RS256", headers={"kid": "synthetic-research"})
+
+    return store, create_research_thesis_app(store, verifier, loopback_origin=origin), bearer
+
+
+def auth(token):
+    return {"Authorization": "Bearer " + token}
+
+
+def open_session(client, token):
+    response = client.post(API + "/session", headers=auth(token))
+    response.raise_for_status()
+    return response.json()["csrf"]
+
+
+def preview_request(client, thesis_id, payload, *, csrf, origin):
+    return client.post(f"{API}/{thesis_id}/previews", json=payload, headers={"Origin": origin, "X-CSRF-Token": csrf})
+
+
+def approval_request(client, review, *, csrf, origin, **form_overrides):
+    return client.post(review["review_path"], headers={"Origin": origin, "Accept": "application/json"},
+                       data={"action": "approve", "csrf": csrf, "content_hash": review["content_hash"], **form_overrides})
+
+
+def proposal(record, sources, context=None, *, selected=None):
+    changes = {"thesis": {"record": record, "sources": sources}}
+    if context is not None:
+        changes["account_context"] = context
+    return {"base_version": record["version"] - 1, "changes": changes,
+            "selected_groups": list(changes) if selected is None else selected}
+
+
+def source_row(observation):
+    return {key: observation[key] for key in ("source_id", "source_version", "available_at", "text")}
+
+
+def replay_proposals(case):
+    synthetic = case["input"]
+    thesis_id = "synthetic:replay:" + case["id"]
+    for version, edition in enumerate(synthetic["editions"], 1):
+        refs = [dict(zip(("source_id", "source_version"), pin.split("@"))) for pin in edition["pins"]]
+        sources = [
+            source_row(row) for row in synthetic["observations"]
+            if row["source_id"] + "@" + row["source_version"] in edition["pins"]
+            and timestamp(row["available_at"]) <= timestamp(edition["as_of"])
+        ]
+        record = {"schema_version": 1, "thesis_id": thesis_id, "version": version,
+                  "subject_id": synthetic["subject_id"], "horizon": synthetic["horizon"], "as_of": edition["as_of"],
+                  "thesis": edition["thesis"], "condition_ids": ["synthetic:verify-" + case["id"]], "evidence_refs": refs}
+        yield edition["label"], proposal(record, sources, edition.get("account_context"))
+
+
+def save(client, thesis_id, payload, csrf, origin):
+    preview = preview_request(client, thesis_id, payload, csrf=csrf, origin=origin)
+    preview.raise_for_status()
+    view = preview.json()
+    confirmed = approval_request(client, view, csrf=csrf, origin=origin)
+    confirmed.raise_for_status()
+    return view, confirmed.json()
+
+
+def orders_proposals():
+    texts = {
+        "original": "The synthetic issuer reported that the backlog rose 12% year over year.",
+        "correction-1": "The synthetic issuer corrected the backlog to flat year over year.",
+    }
+    for case in load_fixture("cases")[:2]:
+        record = case["thesis"]
+        sources = [{**row, "text": texts[row["source_version"]]} for row in case["evidence_catalog"]
+                   if {key: row[key] for key in ("source_id", "source_version")} in record["evidence_refs"]]
+        yield record["thesis_id"], proposal(record, sources)
+
+
+def seed(client, token, origin):
+    csrf = open_session(client, token)
+    examples = []
+    for thesis_id, payload in orders_proposals():
+        view, result = save(client, thesis_id, payload, csrf, origin)
+        examples.append({
+            "preview": {"method": "POST", "path": f"{API}/{thesis_id}/previews",
+                        "headers": {"Origin": origin, "X-CSRF-Token": "<session csrf>"}, "json": payload},
+            "preview_response": {**view, "review_path": "<from response>", "review_id": "<generated>"},
+            "approve": {"method": "POST", "path": "<review_path>",
+                        "headers": {"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"},
+                        "form": {"action": "approve", "csrf": "<session csrf>", "content_hash": "<preview content_hash>"}},
+            "approval_response": result,
+            "detail": {"method": "GET", "path": f'{API}/{thesis_id}?version={result["version"]}'},
+            "detail_response": client.get(f'{API}/{thesis_id}', params={"version": result["version"]},
+                                          headers=auth(token)).json(),
+        })
+    for case in load_fixture("replay")["cases"]:
+        for _, payload in replay_proposals(case):
+            save(client, payload["changes"]["thesis"]["record"]["thesis_id"], payload, csrf, origin)
+    return examples
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", default=8091, type=int)
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("invalid port")
+    origin = f"http://127.0.0.1:{args.port}"
+    with TemporaryDirectory(prefix="investkitchen-t31-") as tmp:
+        root = Path(tmp)
+        _, app, bearer = create_fixture(root / "research.sqlite", origin)
+        for identity in ("writer", "holder", "requester", "other", "account-writer", "unentitled"):
+            (root / (identity + ".jwt")).write_text(bearer(identity), encoding="ascii")
+        with TestClient(app, base_url=origin) as client:
+            examples = seed(client, bearer("writer"), origin)
+        with TestClient(app, base_url=origin) as client:
+            fresh_write = deepcopy(examples[0]["preview"]["json"])
+            fresh_write["changes"]["thesis"]["record"]["thesis_id"] = "synthetic:app-write-demo"
+            foreign_path = API + "/synthetic:replay:same-subject-other-account?account_id=synthetic:holder"
+            foreign = client.get(foreign_path, headers=auth(bearer("requester")))
+            examples.insert(0, {
+                "session": {"method": "POST", "path": API + "/session", "authorization": "Bearer <writer.jwt>"},
+                "fresh_preview": {"method": "POST", "path": API + "/synthetic:app-write-demo/previews",
+                                  "headers": {"Origin": origin, "X-CSRF-Token": "<session csrf>"}, "json": fresh_write},
+                "list": {"method": "GET", "path": API + "?subject_id=synthetic:company-a", "authorization": "Bearer <holder.jwt>"},
+                "list_response": client.get(API, params={"subject_id": "synthetic:company-a"},
+                                            headers=auth(bearer("holder"))).json(),
+                "foreign_account": {"method": "GET", "path": foreign_path,
+                                    "authorization": "Bearer <requester.jwt>"},
+                "foreign_account_response": {"status": foreign.status_code, "json": foreign.json()},
+            })
+        (root / "examples.json").write_text(json.dumps(examples, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"Synthetic fixture: {root}", flush=True)
+        print(f"{origin}{API}  (Bearer token from holder.jwt or requester.jwt)", flush=True)
+        uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False, access_log=False, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
