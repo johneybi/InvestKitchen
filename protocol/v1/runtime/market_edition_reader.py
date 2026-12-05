@@ -121,6 +121,20 @@ class MarketEditionReader:
         except sqlite3.Error:
             return False
 
+    def _edition_header(self, row, payload):
+        report, snapshot = payload["report"], payload["snapshot"]
+        header = {
+            "status": "ok",
+            **_fields(row, (*EDITION_FIELDS, "revision", "publisher_id", "accepted_at")),
+            **_fields(payload, ("parent_edition_id", "published_at", "source_cutoff_at")),
+            **_fields(snapshot, ("snapshot_id", "scope", "coverage", "gaps", "screened_count")),
+            **_fields(report, ("title", "summary", "themes")),
+            "candidate_count": len(report["candidates"]),
+        }
+        if self._viewer is not None:
+            header["edition_url"] = f"{self._viewer}/{row['edition_id']}"
+        return header
+
     def get_market_edition(self, *, market=None, trade_date=None, kind=None,
                            edition_id=None, offset=0, limit=15):
         _validate_page(offset, limit, 30)
@@ -139,19 +153,33 @@ class MarketEditionReader:
                     return {"status": "not_published", "market": market, "trade_date": trade_date, "kind": kind}
                 return {"status": "not_found"}
             row, payload = found
-            report, snapshot = payload["report"], payload["snapshot"]
-            candidates = [_fields(item, CANDIDATE_FIELDS) for item in report["candidates"]]
-            header = {
-                "status": "ok",
-                **_fields(row, (*EDITION_FIELDS, "revision", "publisher_id", "accepted_at")),
-                **_fields(payload, ("parent_edition_id", "published_at", "source_cutoff_at")),
-                **_fields(snapshot, ("snapshot_id", "scope", "coverage", "gaps", "screened_count")),
-                **_fields(report, ("title", "summary", "themes")),
-                "candidate_count": len(candidates),
-            }
-            if self._viewer is not None:
-                header["edition_url"] = f"{self._viewer}/{row['edition_id']}"
+            header = self._edition_header(row, payload)
+            candidates = [_fields(item, CANDIDATE_FIELDS) for item in payload["report"]["candidates"]]
             return _page(header, "candidates", candidates, offset, limit)
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return {"status": "unavailable"}
+
+    def get_market_edition_detail(self, *, edition_id: str) -> dict:
+        """Read one committed edition with its ordered candidates and source references."""
+        try:
+            found = self._read(edition_id=edition_id)
+            if found is None:
+                return {"status": "not_found"}
+            row, payload = found
+            candidates = []
+            for item in payload["report"]["candidates"]:
+                candidate = _fields(item, CANDIDATE_FIELDS)
+                candidate["evidence"] = [_fields(evidence, ("type", "text", "source_ids"))
+                                         for evidence in item["evidence"]]
+                if "evidence_gap" in item:
+                    candidate["evidence_gap"] = item["evidence_gap"]
+                candidates.append(candidate)
+            return {
+                **self._edition_header(row, payload),
+                "candidates": candidates,
+                "sources": [{key: source[key] for key in SOURCE_FIELDS if key in source}
+                            for source in payload["snapshot"]["sources"]],
+            }
         except (sqlite3.Error, ValueError, TypeError, KeyError):
             return {"status": "unavailable"}
 
