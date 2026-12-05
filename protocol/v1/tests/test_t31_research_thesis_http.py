@@ -301,3 +301,66 @@ def test_product_http_requires_explicit_research_write_scope(tmp_path, signing_k
         thesis_id, payload = initial()
         save(client, thesis_id, payload, csrf, origin)
         assert client.get(f"{API}/{thesis_id}", headers=auth(readonly)).status_code == 200
+
+
+def test_comparison_approval_restores_both_audits_and_rejects_unbound_claims(fixture):
+    client, app, bearer, _, _ = fixture
+    csrf = open_session(client, bearer("writer"))
+    (thesis_id, first), (_, second) = orders_proposals()
+    path = f"{API}/{thesis_id}"
+
+    def attach(payload, request_id, count, *, origin, previous=None):
+        draft = payload["changes"]["thesis"]
+        thesis = draft["record"]
+        pin = thesis["evidence_refs"][0]
+        audit = {"metric": "backlog", "unit": "units", "period": "2026-Q1",
+                 "value": count, "basis": "reported", "ref": pin}
+        comparison = {
+            "schema_version": 1, "origin": origin, "request_id": request_id,
+            "input_sha256": "b" * 64, "coverage": [],
+            "base_version": payload["base_version"], "as_of": thesis["as_of"],
+            "status": "compared" if previous else "first_research",
+            "observations": [{**pin, "disposition": "correction" if previous else "new"}],
+            "baseline_missing": [], "sources": [{**pin, "published_at": draft["sources"][0]["available_at"]}],
+            "conditions": [{"condition_id": thesis["condition_ids"][0], "status": "weakened" if previous else "new",
+                            "refs": [pin], "counterevidence_refs": [], "next_check": "Check the next official release."}],
+            "measurements": {"previous": [previous] if previous else [], "current": [audit],
+                             "changes": [{**{key: audit[key] for key in ("metric", "unit", "period")},
+                                          "value": "-18", "basis": "current_minus_previous",
+                                          "previous": previous, "current": audit}] if previous else []},
+        }
+        draft["comparison"] = comparison
+        return comparison
+
+    initial = attach(first, "synthetic:analyst-run", "120", origin="analyst_local")
+    save(client, thesis_id, first, csrf, ORIGIN)
+    updated = attach(second, "synthetic:chat-source", "102", origin="chat_comparison",
+                     previous=initial["measurements"]["current"][0])
+    for field, value in (("unapproved_account_id", HOLDER), ("base_version", 0), ("origin", "unknown")):
+        invalid = deepcopy(second)
+        invalid["changes"]["thesis"]["comparison"][field] = value
+        assert preview_request(client, thesis_id, invalid, csrf=csrf, origin=ORIGIN).status_code == 400
+    for path_to_mutate, key, value in (
+        (("measurements", "changes", 0), "value", "-19"),
+        (("measurements", "previous", 0), "value", "130"),
+        (("sources", 0), "published_at", "2099-01-01T00:00:00Z"),
+        (("conditions", 0, "refs", 0), "source_version", "unbound"),
+    ):
+        invalid = deepcopy(second)
+        row = invalid["changes"]["thesis"]["comparison"]
+        for part in path_to_mutate:
+            row = row[part]
+        row[key] = value
+        assert preview_request(client, thesis_id, invalid, csrf=csrf, origin=ORIGIN).status_code == 400
+
+    reviewed = preview(client, thesis_id, second, csrf)
+    assert reviewed["changes"]["thesis"]["before"]["comparison"] == initial
+    assert reviewed["changes"]["thesis"]["after"]["comparison"] == updated
+    assert client.get(path).json()["comparison"] == initial
+    assert approval_request(client, reviewed, csrf=csrf, origin=ORIGIN, content_hash="0" * 64).status_code == 409
+    assert approval_request(client, reviewed, csrf=csrf, origin=ORIGIN).json()["status"] == "applied"
+    with TestClient(app, base_url=ORIGIN) as fresh:
+        headers = auth(bearer("requester"))
+        assert fresh.get(path, params={"version": 1}, headers=headers).json()["comparison"] == initial
+        assert fresh.get(path, headers=headers).json()["comparison"] == updated
+        assert "account_context" not in fresh.get(path, headers=headers).json()
