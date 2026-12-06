@@ -12,6 +12,9 @@ from typing import Any, Iterator
 
 from protocol.v1.runtime.journal_lock import journal_lock
 from protocol.v1.runtime.knowledge_search import APPLICABILITY_STATUSES, known_by
+from protocol.v1.runtime.mentor_history import (
+    FOLLOW_UPS, SOURCE_EXCERPT, TRANSITIONS, event_kind, history_metadata, previous_id, speaker_status, t25_excerpt,
+)
 
 from protocol.v1.adapters.common import PROTOCOL_VERSION, canonical_json, digest, timepoint
 from protocol.v1.runtime.native_write_store import ApplyRejected, ApplyValidation, validate_apply
@@ -150,7 +153,7 @@ def _validate_claim(row: Any, evidence_ids: set[str], *, allow_corrections: bool
     }
     allowed = required | {"speaker", "stance", "horizon", "effective_at", "valid_until", "confidence"}
     if allow_corrections:
-        allowed.add("supersedes_claim_id")
+        allowed.update({"supersedes_claim_id", "mentor_history"})
     if not isinstance(row, dict) or required - set(row) or set(row) - allowed:
         raise KnowledgeRejected("claim_fields_invalid")
     claim_id = _identifier(row.get("claim_id"), "claim_identity")
@@ -182,6 +185,8 @@ def _validate_claim(row: Any, evidence_ids: set[str], *, allow_corrections: bool
         raise KnowledgeRejected("claim_applicability_invalid")
     if "confidence" in row and row.get("confidence") not in _CONFIDENCE:
         raise KnowledgeRejected("claim_confidence_invalid")
+    if "mentor_history" in row:
+        _validate_mentor_fields(row)
     for key in ("speaker", "stance", "horizon"):
         if key in row and row[key] is not None and not isinstance(row[key], str):
             raise KnowledgeRejected("claim_optional_field_invalid")
@@ -190,6 +195,90 @@ def _validate_claim(row: Any, evidence_ids: set[str], *, allow_corrections: bool
     if effective is not None and valid_until is not None and valid_until < effective:
         raise KnowledgeRejected("claim_valid_until_before_effective_at")
     return str(claim_id)
+
+
+def _validate_mentor_fields(claim):
+    meta = claim["mentor_history"]
+    if not isinstance(meta, dict) or not meta or meta.keys() - {
+        "kind", "previous_claim_id", "reason", "speaker_status", "source_role", "origin_claim_id",
+    }:
+        raise KnowledgeRejected("knowledge_mentor_history_fields_invalid")
+    kind = meta.get("kind", "statement")
+    if (kind not in ("statement", *FOLLOW_UPS)
+            or (kind in FOLLOW_UPS) != ("previous_claim_id" in meta)
+            or (kind in FOLLOW_UPS and ("supersedes_claim_id" in claim or "reason" not in meta))
+            or ("reason" in meta and kind == "statement" and "supersedes_claim_id" not in claim)):
+        raise KnowledgeRejected("knowledge_mentor_event_invalid")
+    if "reason" in meta and (not _nonempty(meta["reason"]) or len(meta["reason"]) > 2500
+                             or meta["reason"] not in claim["statement"]):
+        raise KnowledgeRejected("knowledge_mentor_reason_must_quote_excerpt")
+    if (meta.get("speaker_status", "uncertain") != "uncertain"
+            or meta.get("source_role", "uncertain") not in ("original", "citation", "uncertain")
+            or ("origin_claim_id" in meta and meta.get("source_role") != "citation")):
+        raise KnowledgeRejected("knowledge_mentor_attribution_invalid")
+    for field in ("previous_claim_id", "origin_claim_id"):
+        if field in meta and _identifier(meta[field], field) == claim["claim_id"]:
+            raise KnowledgeRejected("knowledge_mentor_self_reference")
+
+
+def validate_mentor_links(request, approved_claims, approved_evidence):
+    rows = request["claims"]
+    incoming_evidence = {row["evidence_id"]: row for row in request["evidence"]}
+    for key, item in incoming_evidence.items():
+        old_item = approved_evidence.get(key)
+        if (old_item and old_item["evidence_kind"] in {SOURCE_EXCERPT, "pasted_source_body"}
+                and key.startswith(("evidence:excerpt:", "evidence:pasted:")) and item != old_item):
+            raise KnowledgeRejected("knowledge_mentor_source_version_immutable")
+    updated = {**approved_claims, **{row["claim_id"]: row for row in rows}}
+    correction_targets = {row["supersedes_claim_id"] for row in rows
+                          if row["registration_state"] == "canonical" and "supersedes_claim_id" in row}
+    transition_targets = set()
+    for claim in updated.values():
+        if claim["registration_state"] in {"canonical", "superseded"} and event_kind(claim) in TRANSITIONS:
+            target = previous_id(claim)
+            if target in transition_targets and any(previous_id(row) == target for row in rows):
+                raise KnowledgeRejected("knowledge_mentor_transition_conflict")
+            transition_targets.add(target)
+
+    for claim in rows:
+        old = approved_claims.get(claim["claim_id"])
+        meta = history_metadata(claim)
+        if old and (meta or history_metadata(old) or t25_excerpt(old, approved_evidence)):
+            mutable = {"mentor_history", "registration_state"}
+            if ({key: value for key, value in claim.items() if key not in mutable}
+                    != {key: value for key, value in old.items() if key not in mutable}
+                    or (history_metadata(old) and meta != history_metadata(old))
+                    or (claim["registration_state"] != old["registration_state"] and not (
+                        old["registration_state"] == "canonical" and claim["registration_state"] == "superseded"
+                        and claim["claim_id"] in correction_targets
+                    ))):
+                raise KnowledgeRejected("knowledge_mentor_history_immutable")
+        if not meta:
+            continue
+        if t25_excerpt(claim, incoming_evidence) is None:
+            raise KnowledgeRejected("knowledge_mentor_excerpt_required")
+        for field in ("previous_claim_id", "origin_claim_id"):
+            if field not in meta:
+                continue
+            target = approved_claims.get(meta[field])
+            if (target is None or target["registration_state"] not in {"canonical", "superseded"}
+                    or t25_excerpt(target, approved_evidence) is None):
+                raise KnowledgeRejected("knowledge_mentor_reference_requires_approved_excerpt")
+            if field == "previous_claim_id" and meta["kind"] in TRANSITIONS and (
+                speaker_status(claim) != "attributed" or speaker_status(target) != "attributed"
+                or claim["speaker"] != target["speaker"]
+                or not set(claim["subject_refs"]).intersection(target["subject_refs"])
+                or event_kind(target) in {"outcome_evaluation", "withdrawal"}
+            ):
+                raise KnowledgeRejected("knowledge_mentor_view_scope_mismatch")
+            seen = {claim["claim_id"]}
+            key = meta[field]
+            while key in updated:
+                if key in seen:
+                    raise KnowledgeRejected("knowledge_mentor_history_cycle")
+                seen.add(key)
+                other = updated[key]
+                key = previous_id(other) if field == "previous_claim_id" else history_metadata(other).get(field)
 
 
 def _validate_current_state(value: Any) -> dict[str, Any]:
@@ -520,6 +609,11 @@ class NativeKnowledgeStore:
             current_generation = str(rows[-1]["generation_id"]) if rows else None
             if mutation.get("base_version") != current_generation:
                 raise KnowledgeStoreConflict("knowledge_base_version_conflict")
+            validate_mentor_links(
+                request,
+                {claim["claim_id"]: claim for row in rows for claim in row["request"]["claims"]},
+                {item["evidence_id"]: item for row in rows for item in row["request"]["evidence"]},
+            )
             committed_tp = timepoint(committed_at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"))
             entry = {
                 "journal_version": 1,

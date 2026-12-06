@@ -268,4 +268,6 @@ def _knowledge_search_hit(row: dict[str, Any], source_evidence: dict[str, dict[s
         result["evidence"] = evidence
     if row.get("supersedes_claim_id") is not None:
         result["supersedes_claim_id"] = row["supersedes_claim_id"]
+    if "mentor_history" in row:
+        result["mentor_history"] = row["mentor_history"]
     return result

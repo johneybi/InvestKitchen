@@ -21,12 +21,13 @@ from protocol.v1.runtime.private_research import READ_BRIEF, READ_OBSERVATION
 
 READ_SCOPE = "investkitchen.read"
 MARKET_EDITION_READ_PERMISSION = "market_edition.read"
+MENTOR_HISTORY_READ_PERMISSION = "mentor_history.read"
 THESIS_READ_PERMISSION = "research_thesis.read"
 THESIS_WRITE_PERMISSION = "research_thesis.write"
 THESIS_ACCOUNT_WRITE_PERMISSION = "research_thesis.account_write"
 THESIS_WRITE_SCOPE = "investkitchen.research_thesis.write"
 ReadPermission = Literal[
-    "system.capabilities.read", "portfolio.read", "knowledge.read",
+    "system.capabilities.read", "portfolio.read", "knowledge.read", "mentor_history.read",
     "market.read", "decision.context.build", "plan.read", "strategy_draft.read",
     "market_edition.read", "research_thesis.read", "research_thesis.write",
     "research_thesis.account_write",
@@ -82,6 +83,12 @@ class ReadGrant(BaseModel):
     def valid_market_edition_scope(self) -> ReadGrant:
         if (self.market_edition_scope_id is not None) != (MARKET_EDITION_READ_PERMISSION in self.permissions):
             raise ValueError("Market edition read permission requires one explicit scope ID")
+        return self
+
+    @model_validator(mode="after")
+    def valid_mentor_history_scope(self) -> ReadGrant:
+        if MENTOR_HISTORY_READ_PERMISSION in self.permissions and "knowledge.read" not in self.permissions:
+            raise ValueError("Mentor history requires Knowledge read permission")
         return self
 
     @model_validator(mode="after")

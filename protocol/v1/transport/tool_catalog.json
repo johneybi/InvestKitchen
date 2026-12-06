@@ -781,7 +781,7 @@
               "published_at": {"$ref": "#/$defs/timePoint"},
               "candidates": {
                 "type": "array", "minItems": 1, "maxItems": 8,
-                "description": "Select claims to review, including additional excerpts for a registered source. For a new source with a body at most 2500 characters, omitting candidates selects the whole passage.",
+                "description": "Select claims to review. For a registered source, selecting the same excerpt with mentor_history for the first time stages an annotation without changing its approved text or coordinates. Use supersedes_claim_id for a source correction and mentor_history.kind with previous_claim_id for later views, withdrawals or evaluations. For a new source with a body at most 2500 characters, omitting candidates selects the whole passage.",
                 "items": {
                   "type": "object", "required": ["quote"],
                   "properties": {
@@ -791,13 +791,26 @@
                     "invalidation": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1}},
                     "effective_at": {"$ref": "#/$defs/timePoint"},
                     "valid_until": {"$ref": "#/$defs/timePoint"},
-                    "supersedes_claim_id": {"type": "string", "minLength": 1, "maxLength": 256}
+                    "supersedes_claim_id": {"type": "string", "minLength": 1, "maxLength": 256},
+                    "horizon": {"type": "string", "minLength": 1, "maxLength": 256},
+                    "mentor_history": {"$ref": "#/$defs/mentorHistory"}
                   },
                   "additionalProperties": false
                 }
               }
             },
             "additionalProperties": false
+          },
+          "mentorHistory": {
+            "type": "object", "minProperties": 1, "additionalProperties": false,
+            "properties": {
+              "kind": {"type": "string", "enum": ["statement", "view_change", "withdrawal", "outcome_evaluation"]},
+              "previous_claim_id": {"type": "string", "minLength": 1, "maxLength": 256},
+              "reason": {"type": "string", "minLength": 1, "maxLength": 2500, "description": "Verbatim reason within the selected excerpt."},
+              "speaker_status": {"type": "string", "enum": ["uncertain"]},
+              "source_role": {"type": "string", "enum": ["original", "citation", "uncertain"]},
+              "origin_claim_id": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Exact previously approved T25 claim ID for a citation. Omit when uncertain."}
+            }
           },
           "timePoint": {
             "type": "object",
@@ -875,6 +888,7 @@
               "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}, "minItems": 1, "uniqueItems": true},
               "derivation_type": {"enum": ["direct_statement", "paraphrase", "inference", "derived", "unknown"]},
               "registration_state": {"enum": ["candidate", "canonical", "rejected", "superseded"]},
+              "mentor_history": {"$ref": "#/$defs/mentorHistory"},
               "provenance_verification": {"enum": ["verified", "partial", "unverified", "conflicted"]},
               "semantic_fidelity": {"enum": ["direct", "faithful_paraphrase", "inference", "unknown"]},
               "truth_status": {"enum": ["observed_fact", "attributed_opinion", "estimate", "hypothesis", "contradicted", "unknown"]},
