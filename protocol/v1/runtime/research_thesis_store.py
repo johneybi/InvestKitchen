@@ -102,17 +102,21 @@ def validate_context(context, cutoff):
 
 
 class ResearchThesisStore:
-    def __init__(self, database: Path, *, clock=time.time):
+    def __init__(self, database: Path, *, clock=time.time, read_only: bool = False):
         self.database = database.resolve()
         self.clock = clock
+        self.read_only = read_only
 
     def _connect(self):
-        db = sqlite3.connect(self.database.as_uri() + "?mode=rw", uri=True)
+        mode = "ro" if self.read_only else "rw"
+        db = sqlite3.connect(self.database.as_uri() + f"?mode={mode}", uri=True)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         return db
 
     def initialize(self):
+        if self.read_only:
+            raise PermissionError("Research-only store cannot be initialized")
         try:
             fd = os.open(self.database, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         except FileExistsError:
@@ -167,6 +171,8 @@ class ResearchThesisStore:
 
     @contextmanager
     def _write(self):
+        if self.read_only:
+            raise PermissionError("Research-only store cannot be changed")
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             yield db

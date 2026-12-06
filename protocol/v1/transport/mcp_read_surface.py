@@ -13,13 +13,43 @@ from mcp.server.auth.provider import AccessToken
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade
 from protocol.v1.runtime.market_edition_reader import EDITION_TOOLS, MarketEditionReader
+from protocol.v1.runtime.research_thesis_store import ResearchThesisStore, ThesisError, require_id, timestamp
 from protocol.v1.runtime.strategy_draft import READ_PERMISSION, StrategyDraftStore
 from protocol.v1.security.oauth_resource import OAuthResourceConfig, READ_SCOPE, ReadGrant, StrategyDraftAccountScope
 from protocol.v1.transport.stdio_rpc import LocalToolRouter, RequestError
 from protocol.v1.transport.strategy_draft_tools import DRAFT_TOOLS, READ_DRAFT
 
 
+THESIS_TOOLS = {
+    "list_research_theses": {
+        "description": "Find saved research theses by subject and horizon. Pass next_after as after to page.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "subject_id": {"type": "string"},
+                "horizon": {"type": "string", "minLength": 1, "maxLength": 16000},
+                "after": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+        },
+    },
+    "get_research_thesis": {
+        "description": "Restore a saved thesis with pinned sources. Omit version for latest or use as_of for a cutoff.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": False, "required": ["thesis_id"],
+            "properties": {
+                "thesis_id": {"type": "string"},
+                "version": {"type": "integer", "minimum": 1, "maximum": 2**63 - 1},
+                "as_of": {"type": "string", "format": "date-time"},
+                "account_id": {"type": "string", "description": "Optional authorized account context."},
+            },
+        },
+    },
+}
+
+
 READ_TOOLS = {
+    **dict.fromkeys(THESIS_TOOLS),
     **dict.fromkeys(EDITION_TOOLS),
     "get_capabilities": None,
     "get_workflow_protocol": None,
@@ -84,21 +114,28 @@ def _context_input(capability: str, payload: dict[str, Any], request: dict[str, 
 
 
 class RemoteReadSurface:
-    def __init__(self, gateway: ReadOnlyGatewayFacade, config: OAuthResourceConfig, *,
+    def __init__(self, gateway: ReadOnlyGatewayFacade | None, config: OAuthResourceConfig, *,
                  strategy_drafts: StrategyDraftStore | None = None,
                  market_edition_database: Path | None = None,
-                 market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset()) -> None:
+                 market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset(),
+                 research_theses: ResearchThesisStore | None = None) -> None:
         self.gateway = gateway
         self.config = config
         self.strategy_drafts = strategy_drafts
         self.market_edition_database = market_edition_database.resolve() if market_edition_database is not None else None
         self.market_edition_intraday_grants = market_edition_intraday_grants
+        self.research_theses = research_theses
+        self.schemas = {name: tool["inputSchema"] for name, tool in THESIS_TOOLS.items()}
+        if gateway is None:
+            if research_theses is None:
+                raise ValueError("A gateway or thesis store is required")
+            return
         self.router = LocalToolRouter(gateway)
         for grant in config.grants:
             if not set(grant.portfolio_scope).issubset(gateway.portfolio_ids):
                 raise ValueError("Grant portfolio scope is not configured in the runtime")
-        self.schemas = {name: copy.deepcopy(self.router.tools[name]["input_schema"])
-                        for name in READ_TOOLS if name in self.router.tools}
+        self.schemas.update({name: copy.deepcopy(self.router.tools[name]["input_schema"])
+                             for name in READ_TOOLS if name in self.router.tools})
         self.schemas[READ_DRAFT] = copy.deepcopy(DRAFT_TOOLS[READ_DRAFT]["inputSchema"])
         context = self.schemas["build_decision_context"]
         context["properties"]["request"] = _request_schema()
@@ -133,6 +170,11 @@ class RemoteReadSurface:
         return grant
 
     def tool_names(self, grant: ReadGrant) -> set[str]:
+        thesis_names = set(THESIS_TOOLS) if (
+            self.research_theses is not None and grant.research_thesis_scope_id is not None
+        ) else set()
+        if self.gateway is None:
+            return thesis_names
         capabilities = {row["capability"]: row["client_usable"]
                         for row in self.gateway.get_capabilities()["capabilities"]}
         available = self.router.available_tool_names()
@@ -146,18 +188,22 @@ class RemoteReadSurface:
                  and (capability is None or capabilities.get(capability) is True)}
         if self.strategy_drafts is not None and READ_PERMISSION in grant.permissions:
             names.add(READ_DRAFT)
-        return names
+        return names | thesis_names
 
     def list_tools(self, token: AccessToken | None) -> list[dict[str, Any]]:
         grant = self.grant(token)
+        catalog = dict(THESIS_TOOLS)
+        if self.gateway is not None:
+            catalog.update(self.router.tools)
+            catalog[READ_DRAFT] = DRAFT_TOOLS[READ_DRAFT]
         return [{
             "name": name,
-            "description": (DRAFT_TOOLS[READ_DRAFT] if name == READ_DRAFT else self.router.tools[name])["description"],
+            "description": catalog[name]["description"],
             "inputSchema": self.schemas[name],
             "annotations": {
                 "readOnlyHint": True, "destructiveHint": False,
                 "idempotentHint": True,
-                "openWorldHint": bool(self.router.tools.get(name, {}).get("open_world")),
+                "openWorldHint": bool(catalog[name].get("open_world")),
             },
         } for name in sorted(self.tool_names(grant))]
 
@@ -171,6 +217,8 @@ class RemoteReadSurface:
         except ValidationError:
             raise ReadSurfaceError("Invalid tool arguments") from None
         arguments = copy.deepcopy(arguments)
+        if name in THESIS_TOOLS:
+            return self._read_thesis(grant, name, arguments)
         if name == READ_DRAFT:
             account = StrategyDraftAccountScope(portfolio_id=arguments["portfolio_id"], account_id=arguments["account_id"])
             if account not in grant.strategy_draft_account_scope:
@@ -205,6 +253,33 @@ class RemoteReadSurface:
                 rows.append(row)
             result = {**result, "capabilities": rows}
         return result
+
+    def _read_thesis(self, grant: ReadGrant, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        scope = grant.research_thesis_scope_id
+        try:
+            for field in ("subject_id", "after", "thesis_id", "account_id"):
+                if field in args:
+                    require_id(args[field])
+            if name == "list_research_theses":
+                if "horizon" in args and not args["horizon"].strip():
+                    raise ValueError("Invalid horizon")
+                return self.research_theses.list(
+                    scope, subject_id=args.get("subject_id"), horizon=args.get("horizon"),
+                    start=None, end=None, after=args.get("after", ""), limit=int(args.get("limit", 30)),
+                )
+            account = args.get("account_id")
+            if account is not None and account not in grant.research_thesis_account_ids:
+                raise ThesisError(404, "not_found")
+            return self.research_theses.detail(
+                scope, args["thesis_id"], version=args.get("version"),
+                as_of=timestamp(args["as_of"]) if "as_of" in args else None, account_id=account,
+            )
+        except ThesisError as exc:
+            if exc.status == 404:
+                return {"status": "not_found"}
+            raise ReadSurfaceError("Research thesis unavailable") from None
+        except (ValueError, OverflowError):
+            raise ReadSurfaceError("Invalid tool arguments") from None
 
     @staticmethod
     def _check_portfolio(grant: ReadGrant, portfolio_id: str) -> None:
