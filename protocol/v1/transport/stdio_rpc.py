@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade  # noqa: E402
 from protocol.v1.adapters.reflection_adapter import ReflectionQuoteReader  # noqa: E402
+from protocol.v1.runtime.knowledge_search import KnowledgeSearchFilterError  # noqa: E402
 from protocol.v1.runtime.market_edition_reader import EDITION_TOOLS, MarketEditionAccess  # noqa: E402
 
 
@@ -248,7 +249,12 @@ class LocalToolRouter:
         if name == "get_knowledge_generation":
             return self.gateway.get_knowledge_generation(**arguments)
         if name == "search_knowledge":
-            return self.gateway.search_knowledge(arguments["query"], limit=arguments.get("limit", 20))
+            try:
+                return self.gateway.search_knowledge(
+                    arguments["query"], limit=arguments.get("limit", 20), filters=arguments.get("filters"),
+                )
+            except KnowledgeSearchFilterError as exc:
+                raise RequestError("invalid_arguments", str(exc)) from None
         if name == "register_knowledge":
             return self.gateway.register_knowledge(**arguments)
         if name == "preview_knowledge_update":

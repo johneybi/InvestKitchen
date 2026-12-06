@@ -687,7 +687,7 @@
     },
     {
       "name": "search_knowledge",
-      "description": "Search committed Knowledge by stock, sector or exact claim ID. Pasted sources can also be found by speaker, publisher, URL or source ID. Attribution, excerpts and their original locations are returned when available. Topic searches exclude superseded claims, which can be read by exact claim ID.",
+      "description": "Search committed Knowledge claims by stock, sector, speaker, publisher, URL, source ID or exact claim ID. Structured filters apply before ranking and limit. Hits include available attributed excerpts, original source locations, publication time, conditions and visible prior revisions. Topic searches exclude superseded claims. Check truncated, matched_count and gaps when interpreting missing results.",
       "read_only": true,
       "required_permissions": ["knowledge.read"],
       "input_schema": {
@@ -695,7 +695,20 @@
         "required": ["query"],
         "properties": {
           "query": {"type": "string", "minLength": 1},
-          "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+          "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+          "filters": {
+            "type": "object",
+            "description": "All supplied conditions must match. Timestamps need an explicit timezone. Bare dates use UTC. Date-only records span the entire day.",
+            "properties": {
+              "subject_ref": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Exact claim subject tag, ignoring case and Unicode normalization differences."},
+              "as_of": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Inclusive availability cutoff for the historical journal. A date includes the whole day. Older snapshots without history are omitted."},
+              "from": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Inclusive lower bound on claim effective time. A date starts at midnight."},
+              "to": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Inclusive upper bound on claim effective time. A date includes the whole day."},
+              "horizon": {"type": "string", "minLength": 1, "maxLength": 256, "description": "Exact stored horizon."},
+              "applicability_status": {"type": "string", "enum": ["applicable", "conditional", "stale", "expired", "out_of_scope", "unresolved"], "description": "Stored applicability status of the visible revision."}
+            },
+            "additionalProperties": false
+          }
         },
         "additionalProperties": false
       },

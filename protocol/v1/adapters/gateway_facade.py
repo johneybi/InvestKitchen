@@ -132,6 +132,7 @@ def build_compatibility_handlers(
                     workspace,
                     str(payload.get("query") or ""),
                     limit=int(payload.get("limit", 20)),
+                    filters=payload.get("filters"),
                 ),
             }
         )
@@ -329,8 +330,13 @@ class ReadOnlyGatewayFacade:
             return {"status": "error", "error_code": "knowledge_generation_lookup_failed",
                     "commit_status": "unknown", "retry_apply_safe": False}
 
-    def search_knowledge(self, query: str, *, limit: int = 20) -> dict[str, Any]:
-        return self._invoke("knowledge.search", {"query": query, "limit": limit})
+    def search_knowledge(
+        self, query: str, *, limit: int = 20, filters: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        payload = {"query": query, "limit": limit}
+        if filters is not None:
+            payload["filters"] = filters
+        return self._invoke("knowledge.search", payload)
 
     def preview_knowledge_update(self, update: dict[str, Any], *, target_session_date: str | None = None) -> dict[str, Any]:
         arguments = {"update": update}

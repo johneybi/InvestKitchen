@@ -4,6 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from protocol.v1.runtime.knowledge_search import (
+    KnowledgeSearchFilters, period_coverage_gaps, search_coverage_gap, search_text,
+)
+
 from .common import ADAPTER_VERSION, result_envelope, timepoint
 
 
@@ -91,7 +95,9 @@ def get_current_knowledge(workspace: Path, *, max_outlook: int = 20) -> dict[str
     )
 
 
-def search_knowledge(workspace: Path, query: str, *, limit: int = 20) -> dict[str, Any]:
+def search_knowledge(
+    workspace: Path, query: str, *, limit: int = 20, filters: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Bounded deterministic search over canonical legacy Claims.
 
     This is deliberately a compatibility reader, not semantic/vector search.
@@ -100,22 +106,57 @@ def search_knowledge(workspace: Path, query: str, *, limit: int = 20) -> dict[st
     """
     if limit < 1 or limit > 50:
         raise ValueError("limit must be between 1 and 50")
-    terms = [term.casefold() for term in query.split() if term.strip()]
+    scope = KnowledgeSearchFilters.parse(filters)
+    gaps = period_coverage_gaps(scope)
+    if scope.as_of is not None:
+        gaps.append(search_coverage_gap(
+            "knowledge_legacy_history_unavailable",
+            "The legacy Knowledge view lacks time-versioned claims and evidence.",
+        ))
+        return _search_result(query, [], limit, None, gaps)
+    if scope.applicability_status is not None:
+        gaps.append(search_coverage_gap(
+            "knowledge_legacy_status_incomplete",
+            "Legacy claims without a recorded applicability status cannot satisfy a status filter.",
+        ))
+    terms = search_text(query).split()
     rows: list[tuple[int, str, dict[str, Any]]] = []
+    exact_rows = []
+    exact_id_present = False
     for row in _load_jsonl(workspace / "knowledge" / "events" / "claims.jsonl"):
-        searchable = " ".join(
+        exact = row.get("claim_id") == query.strip()
+        exact_id_present |= exact
+        subject = row.get("subject")
+        if not scope.matches({
+            "subject_refs": row.get("subject_refs") or (subject if isinstance(subject, list) else [subject]),
+            "horizon": row.get("time_horizon"),
+            "applicability_status": row.get("applicability_status"),
+            "effective_at": {"value": row.get("effective_at"), "precision": row.get("effective_at_precision")},
+        }):
+            continue
+        if exact:
+            exact_rows.append((1, str(row.get("effective_at") or ""), row))
+        searchable = search_text(" ".join(
             str(row.get(key) or "")
             for key in ("claim", "subject", "speaker", "claim_type", "stance", "tags")
-        ).casefold()
+        ))
         score = sum(searchable.count(term) for term in terms) if terms else 1
         if score <= 0:
             continue
         rows.append((score, str(row.get("effective_at") or ""), row))
+    return _search_result(
+        query, exact_rows if exact_id_present else rows, limit,
+        _load(workspace / "knowledge" / "views" / "public_manifest.json").get("generation_id"), gaps,
+    )
+
+
+def _search_result(
+    query: str, rows: list[tuple[int, str, dict[str, Any]]], limit: int,
+    generation_id: str | None, gaps: list[dict[str, Any]],
+) -> dict[str, Any]:
     rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    selected = rows[:limit]
-    manifest = _load(workspace / "knowledge" / "views" / "public_manifest.json")
     results = []
-    for score, _, row in selected:
+    for score, _, row in rows[:limit]:
         results.append({
             "claim_id": row.get("claim_id"),
             "statement": row.get("claim"),
@@ -132,26 +173,31 @@ def search_knowledge(workspace: Path, query: str, *, limit: int = 20) -> dict[st
             "confidence": row.get("confidence"),
             "document_id": row.get("document_id"),
             "source_locator": row.get("source_locator"),
+            **({"applicability_status": row["applicability_status"]} if "applicability_status" in row else {}),
             "match_score": score,
         })
     return result_envelope(
         capability="knowledge.search",
         producer="official.compat.knowledge-legacy",
-        status="ok",
+        status="partial" if gaps else "ok",
         data={
             "query": query,
             "result_count": len(results),
+            "matched_count": len(rows),
+            "truncated": len(rows) > limit,
             "results": results,
-            "generation_id": manifest.get("generation_id"),
+            "generation_id": generation_id,
         },
         authority="knowledge_claim",
         freshness="local",
         source_mode="local_store",
         provenance=[{
             "source_type": "knowledge_generation",
-            "source_id": str(manifest.get("generation_id") or "unknown-generation"),
+            "source_id": str(generation_id or "unknown-generation"),
             "producer": "official.compat.knowledge-legacy",
             "producer_version": ADAPTER_VERSION,
-        }],
+        }] if generation_id is not None else [],
+        warnings=[gap["reason"] for gap in gaps],
+        gaps=gaps,
         permissions_used=["knowledge.read"],
     )

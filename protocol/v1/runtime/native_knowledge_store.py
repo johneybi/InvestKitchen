@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from protocol.v1.runtime.journal_lock import journal_lock
+from protocol.v1.runtime.knowledge_search import APPLICABILITY_STATUSES, known_by
 
 from protocol.v1.adapters.common import PROTOCOL_VERSION, canonical_json, digest, timepoint
 from protocol.v1.runtime.native_write_store import ApplyRejected, ApplyValidation, validate_apply
@@ -27,7 +28,6 @@ _REGISTRATION = {"candidate", "canonical", "rejected", "superseded"}
 _PROVENANCE = {"verified", "partial", "unverified", "conflicted"}
 _FIDELITY = {"direct", "faithful_paraphrase", "inference", "unknown"}
 _TRUTH = {"observed_fact", "attributed_opinion", "estimate", "hypothesis", "contradicted", "unknown"}
-_APPLICABILITY = {"applicable", "conditional", "stale", "expired", "out_of_scope", "unresolved"}
 _CONFIDENCE = {"low", "medium", "high", "unknown"}
 _PRECISION = {"source_exact", "date_only", "session", "inferred", "unknown"}
 MAX_GENERATION_CONTENT_BYTES = 65536
@@ -178,7 +178,7 @@ def _validate_claim(row: Any, evidence_ids: set[str], *, allow_corrections: bool
         raise KnowledgeRejected("claim_fidelity_invalid")
     if row.get("truth_status") not in _TRUTH:
         raise KnowledgeRejected("claim_truth_status_invalid")
-    if row.get("applicability_status") not in _APPLICABILITY:
+    if row.get("applicability_status") not in APPLICABILITY_STATUSES:
         raise KnowledgeRejected("claim_applicability_invalid")
     if "confidence" in row and row.get("confidence") not in _CONFIDENCE:
         raise KnowledgeRejected("claim_confidence_invalid")
@@ -303,6 +303,41 @@ def build_knowledge_preview(
     }
 
 
+def _historical_records(
+    request: dict[str, Any], cutoff: datetime,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def evidence_known(row: dict[str, Any]) -> bool:
+        return all(
+            known_by(row[field], cutoff) for field in
+            ("recorded_at", "published_at", "retrieved_at", "observed_at", "effective_at") if field in row
+        )
+
+    evidence = {row["evidence_id"]: row for row in request["evidence"] if evidence_known(row)}
+    claims = {row["claim_id"]: row for row in request["claims"]}
+    visible = {
+        claim_id for claim_id, row in claims.items()
+        if all(ref in evidence for ref in row["evidence_refs"])
+        and ("effective_at" not in row or known_by(row["effective_at"], cutoff))
+    }
+
+    # A correction and its corresponding state transition become visible together.
+    # Only the generation that introduced the pair is evaluated here.
+    pairs = [(claim_id, row["supersedes_claim_id"]) for claim_id, row in claims.items()
+             if row.get("supersedes_claim_id") in claims]
+    deferred_evidence = set()
+    while True:
+        deferred = {claim_id for pair in pairs if set(pair) - visible for claim_id in pair}
+        deferred_evidence.update(ref for claim_id in deferred for ref in claims[claim_id]["evidence_refs"])
+        remaining = {claim_id for claim_id in visible if not deferred_evidence.intersection(claims[claim_id]["evidence_refs"])}
+        if remaining == visible:
+            break
+        visible = remaining
+    return (
+        [row for ref, row in evidence.items() if ref not in deferred_evidence],
+        [row for claim_id, row in claims.items() if claim_id in visible],
+    )
+
+
 class NativeKnowledgeStore:
     """Small append-only native Knowledge overlay for personal advisory context."""
 
@@ -402,32 +437,46 @@ class NativeKnowledgeStore:
     def has_generations(self) -> bool:
         return bool(self.read_journal())
 
-    def overlay(self) -> dict[str, Any] | None:
+    def overlay(self, *, as_of: datetime | None = None) -> dict[str, Any] | None:
         rows = self.read_journal()
-        if not rows:
-            return None
         evidence: dict[str, dict[str, Any]] = {}
         claims: dict[str, dict[str, Any]] = {}
         current_state: dict[str, Any] = {}
+        latest = None
         for row in rows:
             request = row["request"]
-            for item in request["evidence"]:
+            visible_evidence, visible_claims = request["evidence"], request["claims"]
+            if as_of is not None:
+                # Approval appends against the preceding generation. Keep the causal
+                # prefix even if the wall clock moved backwards between commits.
+                if not known_by(row.get("committed_at"), as_of):
+                    break
+                if not known_by(request["generated_at"], as_of):
+                    continue
+                visible_evidence, visible_claims = _historical_records(request, as_of)
+            for item in visible_evidence:
                 evidence[str(item["evidence_id"])] = dict(item)
-            for item in request["claims"]:
+            for item in visible_claims:
                 claims[str(item["claim_id"])] = dict(item)
-            current_state.update(dict(request["current_state"]))
-        latest = rows[-1]
-        latest_request = latest["request"]
-        committed_at = latest["committed_at"]
+            state = request["current_state"]
+            if as_of is not None and (
+                len(visible_evidence) != len(request["evidence"]) or len(visible_claims) != len(request["claims"])
+                or ("as_of" in state and not known_by(state["as_of"], as_of))
+            ):
+                continue
+            current_state.update(state)
+            latest = row
+        if latest is None and not claims:
+            return None
         return {
-            "generated_at": latest_request["generated_at"],
+            "generated_at": latest["request"]["generated_at"] if latest else None,
             "knowledge_generation": {
-                "generation_id": latest_request["generation_id"],
+                "generation_id": latest["generation_id"],
                 "commit_status": "committed",
-                "committed_at": committed_at,
+                "committed_at": latest["committed_at"],
                 "registry_or_input_digest": latest["payload_digest"],
                 "artifact_refs": [],
-            },
+            } if latest else {},
             "evidence": list(evidence.values()),
             "claims": list(claims.values()),
             "current_state": current_state,
