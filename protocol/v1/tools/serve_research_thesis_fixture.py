@@ -17,6 +17,7 @@ import uvicorn
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore, timestamp
 from protocol.v1.security.oauth_resource import (
     JWTTokenVerifier, OAuthResourceConfig, READ_SCOPE, THESIS_ACCOUNT_WRITE_PERMISSION,
+    METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION, METHOD_WRITE_SCOPE, MENTOR_HISTORY_READ_PERMISSION,
     THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION, THESIS_WRITE_SCOPE,
 )
 from protocol.v1.transport.research_thesis_http import API, create_research_thesis_app
@@ -35,7 +36,7 @@ def load_fixture(name):
     return json.loads((FIXTURES / f"research-thesis.{name}.json").read_text(encoding="utf-8"))
 
 
-def create_fixture(database, origin, *, clock=time.time):
+def create_fixture(database, origin, *, clock=time.time, method_lookup=None):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwks = {"keys": [{**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key())),
                       "kid": "synthetic-research", "alg": "RS256", "use": "sig"}]}
@@ -49,6 +50,10 @@ def create_fixture(database, origin, *, clock=time.time):
         ("unentitled", None, [], ["market.read"]),
     )
     for subject, scope, accounts, permissions in identities:
+        if method_lookup is not None and subject in {"writer", "holder", "other"}:
+            permissions.extend(["knowledge.read", MENTOR_HISTORY_READ_PERMISSION, METHOD_READ_PERMISSION])
+            if subject == "writer":
+                permissions.append(METHOD_WRITE_PERMISSION)
         grants.append({"subject": subject, "client_id": "synthetic-t31-browser" if "writer" in subject else "synthetic-t31-reader",
                        "permissions": permissions, "research_thesis_scope_id": scope,
                        "research_thesis_account_ids": accounts})
@@ -60,12 +65,21 @@ def create_fixture(database, origin, *, clock=time.time):
     def bearer(subject, **overrides):
         grant = next(grant for grant in config.grants if grant.subject == subject)
         scope = READ_SCOPE + (" " + THESIS_WRITE_SCOPE if "writer" in subject else "")
+        if METHOD_WRITE_PERMISSION in grant.permissions:
+            scope += " " + METHOD_WRITE_SCOPE
         now = int(time.time())
         payload = {"sub": subject, "client_id": grant.client_id, "iss": ISSUER, "aud": RESOURCE,
                    "scope": scope, "iat": now, "exp": now + 3600, **overrides}
         return jwt.encode(payload, key, algorithm="RS256", headers={"kid": "synthetic-research"})
 
-    return store, create_research_thesis_app(store, verifier, loopback_origin=origin), bearer
+    extra = ()
+    if method_lookup is not None:
+        from protocol.v1.runtime.analysis_methods import AnalysisMethodStore
+        from protocol.v1.transport.analysis_method_http import AnalysisMethodHTTP
+        methods = AnalysisMethodStore(database, lookup=method_lookup, clock=clock)
+        methods.initialize()
+        extra = AnalysisMethodHTTP(methods, config, loopback_origin=origin).routes()
+    return store, create_research_thesis_app(store, verifier, loopback_origin=origin, extra_routes=extra), bearer
 
 
 def auth(token):
@@ -162,13 +176,27 @@ def seed(client, token, origin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default=8091, type=int)
+    parser.add_argument("--methods", action="store_true", help="Enable synthetic analysis-method approvals")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("invalid port")
     origin = f"http://127.0.0.1:{args.port}"
     with TemporaryDirectory(prefix="investkitchen-t31-") as tmp:
         root = Path(tmp)
-        _, app, bearer = create_fixture(root / "research.sqlite", origin)
+        lookup = None
+        if args.methods:
+            from protocol.v1.tools.analysis_method_fixture import METHOD_ID, method_lookup, proposal
+            lookup = method_lookup()
+            (root / "method-proposal.json").write_text(json.dumps(proposal(), indent=2), encoding="utf-8")
+        _, app, bearer = create_fixture(root / "research.sqlite", origin, method_lookup=lookup)
+        if args.methods:
+            from protocol.v1.transport.analysis_method_http import API as METHOD_API
+            with TestClient(app, base_url=origin) as client:
+                csrf = client.post(METHOD_API + "/session", headers=auth(bearer("writer"))).json()["csrf"]
+                preview = client.post(f"{METHOD_API}/{METHOD_ID}/previews", json=proposal(),
+                                      headers={"Origin": origin, "X-CSRF-Token": csrf})
+                preview.raise_for_status()
+                approval_request(client, preview.json(), csrf=csrf, origin=origin).raise_for_status()
         for identity in ("writer", "holder", "requester", "other", "account-writer", "unentitled"):
             (root / (identity + ".jwt")).write_text(bearer(identity), encoding="ascii")
         with TestClient(app, base_url=origin) as client:
