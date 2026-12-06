@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from protocol.v1.runtime.knowledge_search import knowledge_time_bounds
 from protocol.v1.runtime.mentor_history import read_mentor_history
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore, ThesisError, digest, encode, timestamp
+from protocol.v1.runtime.whisper_reference import TranscriptPin
 
 ID = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
@@ -87,8 +88,13 @@ class Decision(Contract):
 
 
 def origin_locator(source):
-    parsed = urlsplit(source["url"])
-    return parsed.hostname, parsed.path.rstrip("/")
+    pin = TranscriptPin.parse(source.get("transcript_ref"))
+    if pin is not None:
+        return "whisper", pin.run_id
+    if source["url"]:
+        parsed = urlsplit(source["url"])
+        return "url", parsed.hostname, parsed.path.rstrip("/")
+    return "publication", source["publisher"], (source.get("published_at") or {}).get("value")
 
 
 def independent_pair(first, second):

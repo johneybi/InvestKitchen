@@ -33,6 +33,7 @@ from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from protocol.v1.adapters.whisper_excerpt import WhisperExcerptReader
 from protocol.v1.runtime.market_edition_reader import MarketEditionReader
 from protocol.v1.runtime.mentor_history import read_mentor_history
 from protocol.v1.runtime.private_research import PrivateResearchRejected, PrivateResearchService, PrivateResearchStore, SCOPE_FIELD, instant
@@ -52,6 +53,7 @@ from protocol.v1.transport.analysis_method_http import AnalysisMethodHTTP
 from protocol.v1.runtime.analysis_methods import AnalysisMethodStore, history_lookup
 from protocol.v1.security.oauth_resource import METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION, METHOD_WRITE_SCOPE
 from protocol.v1.transport.research_thesis_http import ResearchThesisHTTP, positive_int, query_args
+from protocol.v1.transport.whisper_excerpt_http import whisper_excerpt_route
 
 if TYPE_CHECKING:
     from protocol.v1.transport.mcp_confirmed_writes import ConfirmedWriteSurface
@@ -95,8 +97,6 @@ def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
 
 
 def mentor_history_route(surface, store) -> Route:
-    from protocol.v1.runtime.native_knowledge_store import KnowledgeStoreCorrupt
-
     resource = surface.config
     metadata_url = build_resource_metadata_url(AnyHttpUrl(resource.resource_url))
 
@@ -116,7 +116,7 @@ def mentor_history_route(surface, store) -> Route:
             result = await anyio.to_thread.run_sync(lambda: read_mentor_history(store, args, limit=limit))
         except ValueError:
             return JSONResponse({"error": "invalid_request"}, status_code=400)
-        except (OSError, KnowledgeStoreCorrupt):
+        except (OSError, RuntimeError):
             return JSONResponse({"error": "unavailable"}, status_code=503)
         return JSONResponse(result)
 
@@ -195,11 +195,12 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
                     market_edition_database: Path | None = None,
                     market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset(),
                     research_theses: ResearchThesisStore | None = None,
+                    whisper_excerpts: WhisperExcerptReader | None = None,
                     diagnostics: TransportDiagnostics | None = None, write_input_format: str = "object"):
     if write_input_format not in {"object", "json-string"} or (write_input_format == "json-string" and writes is None):
         raise ValueError("Invalid HTTP write input format")
     if gateway is None and (writes is not None or strategy_drafts is not None or private_research is not None
-                            or market_edition_database is not None or market_edition_intraday_grants
+                            or market_edition_database is not None or market_edition_intraday_grants or whisper_excerpts is not None
                             or any(set(grant.permissions) != {THESIS_READ_PERMISSION} for grant in verifier.config.grants)):
         raise ValueError("Research-only mode requires read-only thesis grants")
     if writes is not None:
@@ -379,6 +380,12 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         app.router.routes.append(_market_edition_route(surface, surface.market_edition_database))
     if getattr(gateway, "native_knowledge", None) is not None:
         app.router.routes.append(mentor_history_route(surface, gateway.native_knowledge))
+        if whisper_excerpts is not None:
+            app.router.routes.append(whisper_excerpt_route(
+                surface, gateway.native_knowledge, whisper_excerpts, market_edition_database,
+            ))
+    elif whisper_excerpts is not None:
+        raise ValueError("Whisper excerpts require native Knowledge")
     if research_theses is not None and gateway is not None:
         app.router.routes.extend(ResearchThesisHTTP(research_theses, verifier.config).routes())
     if writes is not None:
@@ -436,6 +443,8 @@ def main() -> int:
     parser.add_argument("--advisory-state-root", type=Path)
     parser.add_argument("--advisory-plan-root", type=Path,
                         help="Shared authoritative Plan directory, independently mountable from other advisory state")
+    parser.add_argument("--whisper-mcp-endpoint-file", type=Path,
+                        help="Private file containing the local-only Whisper MCP endpoint")
     parser.add_argument("--research-only", action="store_true",
                         help="Serve only grant-scoped thesis reads without loading native POSIX stores")
     parser.add_argument("--research-thesis-database", type=Path,
@@ -671,15 +680,17 @@ def main() -> int:
                 args.write_config, args.approval_store_root, args.strategy_draft_root,
                 args.tunnel_draft_config, args.tunnel_draft_review_root, args.token_introspection_config,
                 market_edition_database, args.market_edition_intraday_grants, args.research_thesis_database,
-                args.private_research_root,
+                args.private_research_root, args.whisper_mcp_endpoint_file,
             ) if path is not None)
             diagnostics = private_transport_diagnostics(args.transport_diagnostics_root, protected,
                 set(READ_TOOLS) | (UPDATE_TOOLS | APPLY_TOOLS.keys() | {WRITE_CONTRACT_TOOL}
                                    if writes is not None else set()))
+        whisper_excerpts = (WhisperExcerptReader(args.whisper_mcp_endpoint_file.read_text(encoding="ascii").strip())
+                            if args.whisper_mcp_endpoint_file else None)
         app = create_http_app(gateway, verifier, writes=writes, strategy_drafts=strategy_drafts,
                               private_research=private_research, market_edition_database=market_edition_database,
                               market_edition_intraday_grants=intraday_grants, research_theses=research_theses,
-                              diagnostics=diagnostics, write_input_format=args.write_input_format)
+                              whisper_excerpts=whisper_excerpts, diagnostics=diagnostics, write_input_format=args.write_input_format)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error):
         sys.stderr.write("InvestKitchen HTTP MCP configuration error\n")
         return 2

@@ -22,6 +22,7 @@ from protocol.v1.runtime.private_research import READ_BRIEF, READ_OBSERVATION
 READ_SCOPE = "investkitchen.read"
 MARKET_EDITION_READ_PERMISSION = "market_edition.read"
 MENTOR_HISTORY_READ_PERMISSION = "mentor_history.read"
+WHISPER_EXCERPT_READ_PERMISSION = "whisper_excerpt.read"
 THESIS_READ_PERMISSION = "research_thesis.read"
 THESIS_WRITE_PERMISSION = "research_thesis.write"
 THESIS_ACCOUNT_WRITE_PERMISSION = "research_thesis.account_write"
@@ -30,7 +31,7 @@ METHOD_READ_PERMISSION = "analysis_method.read"
 METHOD_WRITE_PERMISSION = "analysis_method.write"
 METHOD_WRITE_SCOPE = "investkitchen.analysis_method.write"
 ReadPermission = Literal[
-    "system.capabilities.read", "portfolio.read", "knowledge.read", "mentor_history.read",
+    "system.capabilities.read", "portfolio.read", "knowledge.read", "mentor_history.read", "whisper_excerpt.read",
     "market.read", "decision.context.build", "plan.read", "strategy_draft.read",
     "market_edition.read", "research_thesis.read", "research_thesis.write",
     "research_thesis.account_write", "analysis_method.read", "analysis_method.write",
@@ -56,6 +57,7 @@ class ReadGrant(BaseModel):
     strategy_draft_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
     private_research_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
     market_edition_scope_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    whisper_run_ids: tuple[Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")], ...] = Field(default=(), max_length=32)
     research_thesis_scope_id: ResearchID | None = None
     research_thesis_account_ids: tuple[ResearchID, ...] = ()
 
@@ -92,6 +94,10 @@ class ReadGrant(BaseModel):
     def valid_mentor_history_scope(self) -> ReadGrant:
         if MENTOR_HISTORY_READ_PERMISSION in self.permissions and "knowledge.read" not in self.permissions:
             raise ValueError("Mentor history requires Knowledge read permission")
+        whisper = WHISPER_EXCERPT_READ_PERMISSION in self.permissions
+        if (whisper != bool(self.whisper_run_ids) or len(set(self.whisper_run_ids)) != len(self.whisper_run_ids)
+                or (whisper and MENTOR_HISTORY_READ_PERMISSION not in self.permissions)):
+            raise ValueError("Whisper excerpt reads require mentor history and explicit run IDs")
         return self
 
     @model_validator(mode="after")
