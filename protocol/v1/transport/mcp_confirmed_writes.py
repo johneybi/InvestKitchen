@@ -14,6 +14,7 @@ import http.client
 import json
 import os
 import secrets
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -32,9 +33,11 @@ from starlette.routing import Route
 from protocol.v1.runtime.strategy_draft import (
     ACTION as SAVE_DRAFT, READ_PERMISSION as READ_DRAFT_PERMISSION, StrategyDraftRejected, StrategyDraftService,
 )
+from protocol.v1.runtime.private_research import READ_BRIEF, READ_OBSERVATION, WRITE_ACTIONS, PrivateResearchRejected
 from protocol.v1.security.oauth_resource import OAuthResourceConfig, READ_SCOPE, StrategyDraftAccountScope
 from protocol.v1.runtime.advisory_plan_update import DEFAULT_PLAN_PREVIEW_TTL_SECONDS, MAX_PLAN_PREVIEW_TTL_SECONDS
 from protocol.v1.transport.mcp_read_surface import ReadSurfaceError
+from protocol.v1.transport.private_research_tools import APPLY_PRIVATE, PREVIEW_PRIVATE, PRIVATE_WRITE_TOOLS
 from protocol.v1.transport.stdio_rpc import LocalToolRouter
 from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, DRAFT_TOOLS, PREVIEW_DRAFT
 
@@ -48,10 +51,14 @@ WRITE_TOOLS = {
     "preview_portfolio_update": ("portfolio.update", "apply_portfolio_update"),
     "preview_plan_update": ("plan.update", "apply_plan_update"),
     PREVIEW_DRAFT: (SAVE_DRAFT, APPLY_DRAFT),
+    PREVIEW_PRIVATE: (None, APPLY_PRIVATE),
 }
 APPLY_TOOLS = {apply: preview for preview, (_, apply) in WRITE_TOOLS.items()}
 DIRECT_WRITE_TOOLS = {"register_knowledge"}
 UPDATE_TOOLS = WRITE_TOOLS.keys() | DIRECT_WRITE_TOOLS
+RECORD_ACTIONS = {SAVE_DRAFT, *WRITE_ACTIONS.values()}
+RECORD_TOOLS = {**DRAFT_TOOLS, **PRIVATE_WRITE_TOOLS}
+RECORD_APPLY = {APPLY_DRAFT, APPLY_PRIVATE}
 COOKIE = "__Host-investkitchen-review"
 
 
@@ -61,9 +68,11 @@ class WriteGrant(BaseModel):
     subject: str = Field(min_length=1)
     client_id: str = Field(min_length=1)
     browser_username: str = Field(min_length=1, max_length=256)
-    permissions: tuple[Literal["knowledge.commit", "portfolio.update", "plan.update", "strategy_draft.save"], ...] = Field(min_length=1)
+    permissions: tuple[Literal["knowledge.commit", "portfolio.update", "plan.update", "strategy_draft.save",
+                               "private_briefing.save", "observation_condition.save"], ...] = Field(min_length=1)
     portfolio_scope: tuple[str, ...] = ()
     strategy_draft_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
+    private_research_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
     expires_at: datetime
     knowledge_registration: Literal["browser_review", "append_only"] = "browser_review"
 
@@ -87,6 +96,10 @@ class WriteGrant(BaseModel):
         if (bool(scope) != (SAVE_DRAFT in self.permissions) or len(set(scope)) != len(scope)
                 or any(row.portfolio_id not in self.portfolio_scope for row in scope)):
             raise ValueError("Strategy draft writes require explicit portfolio/account pairs")
+        scope = self.private_research_account_scope
+        if (bool(scope) != bool(set(WRITE_ACTIONS.values()).intersection(self.permissions))
+                or len(set(scope)) != len(scope) or any(row.portfolio_id not in self.portfolio_scope for row in scope)):
+            raise ValueError("Private research writes require explicit portfolio/account pairs")
         return self
 
     @property
@@ -127,11 +140,15 @@ class ConfirmedWriteConfig(BaseModel):
                 raise ValueError("Writes must remain inside the corresponding read grant")
             for permission, required in [("knowledge.commit", "knowledge.read"),
                                          ("portfolio.update", "portfolio.read"), ("plan.update", "plan.read"),
-                                         (SAVE_DRAFT, READ_DRAFT_PERMISSION)]:
+                                         (SAVE_DRAFT, READ_DRAFT_PERMISSION),
+                                         (WRITE_ACTIONS["briefing"], READ_BRIEF),
+                                         (WRITE_ACTIONS["observation"], READ_OBSERVATION)]:
                 if permission in grant.permissions and required not in read.permissions:
                     raise ValueError("Writes require the corresponding read permission")
             if not set(grant.strategy_draft_account_scope).issubset(read.strategy_draft_account_scope):
                 raise ValueError("Draft writes must remain inside the corresponding account read scope")
+            if not set(grant.private_research_account_scope).issubset(read.private_research_account_scope):
+                raise ValueError("Private research writes must remain inside the corresponding account read scope")
 
 
 class AutheliaBrowserIdentity:
@@ -176,6 +193,7 @@ class ConfirmedWriteSurface:
                  gateway_factory: Callable[[WriteGrant], Any], *, audit_root: Path,
                  browser_identity: Callable[[Request], str | None] | None = None,
                  strategy_draft_factory: Callable[[WriteGrant], StrategyDraftService] | None = None,
+                 private_research_factory: Callable | None = None,
                  tunnel_drafts: TunnelDrafts | None = None,
                  clock: Callable[[], float] = time.time, max_pending: int = 100):
         config.validate_read_grants(resource)
@@ -195,16 +213,21 @@ class ConfirmedWriteSurface:
         self.pending: dict[str, dict[str, Any]] = {}
         self.sessions: dict[str, dict[str, Any]] = {}
         self.backends = {}
-        self.strategy_drafts = {}
+        self.record_writers = {}
         for grant in config.grants:
             gateway = gateway_factory(grant)
-            if set(grant.permissions) - {SAVE_DRAFT} and (gateway.connector_review is None or gateway.connector_discard is None):
+            if set(grant.permissions) - RECORD_ACTIONS and (gateway.connector_review is None or gateway.connector_discard is None):
                 raise ValueError("Write backend must support exact review and expiry cleanup")
             self.backends[grant.identity] = (gateway, LocalToolRouter(gateway))
+            writers = self.record_writers[grant.identity] = {}
             if SAVE_DRAFT in grant.permissions:
                 if strategy_draft_factory is None:
                     raise ValueError("Strategy draft write grant requires a configured store")
-                self.strategy_drafts[grant.identity] = strategy_draft_factory(grant)
+                writers[APPLY_DRAFT] = strategy_draft_factory(grant)
+            if set(WRITE_ACTIONS.values()).intersection(grant.permissions):
+                if private_research_factory is None:
+                    raise ValueError("Private research write grant requires a configured store")
+                writers[APPLY_PRIVATE] = private_research_factory(grant)
 
     def grant(self, token: AccessToken | None) -> WriteGrant:
         if (token is None or token.resource != self.resource.resource_url
@@ -240,8 +263,8 @@ class ConfirmedWriteSurface:
         for preview, (permission, apply) in WRITE_TOOLS.items():
             if permission in grant.permissions and {preview, apply}.issubset(ready):
                 names.update([preview, apply])
-        if grant.identity in self.strategy_drafts:
-            names.update([PREVIEW_DRAFT, APPLY_DRAFT])
+        for apply in self.record_writers[grant.identity]:
+            names.update([APPLY_TOOLS[apply], apply])
         if (grant.knowledge_registration == "append_only" and "knowledge.commit" in grant.permissions
                 and "register_knowledge" in ready):
             names.add("register_knowledge")
@@ -254,7 +277,7 @@ class ConfirmedWriteSurface:
             return []
         _, router = self.backends[grant.identity]
         return [{"name": name,
-                 "description": (DRAFT_TOOLS.get(name) or router.tools[name])["description"] + self._approval_guidance(name),
+                 "description": (RECORD_TOOLS.get(name) or router.tools[name])["description"] + self._approval_guidance(name),
                  "inputSchema": copy.deepcopy(self._input_schema(router, name)),
                  "annotations": {"readOnlyHint": name in WRITE_TOOLS,
                                  "destructiveHint": name in APPLY_TOOLS,
@@ -265,7 +288,7 @@ class ConfirmedWriteSurface:
         if name in DIRECT_WRITE_TOOLS:
             return " This append-only action requires the standing server grant."
         if (self.config.approval_mode == "approve_and_apply"
-                and name not in {PREVIEW_DRAFT, APPLY_DRAFT}):
+                and name not in RECORD_TOOLS):
             if name in WRITE_TOOLS:
                 return " The user reviews approval_url and the browser applies the exact approved change."
             return " After browser approval, this returns the stored result without applying the change again."
@@ -273,12 +296,12 @@ class ConfirmedWriteSurface:
 
     @staticmethod
     def _input_schema(router, name):
-        if name in {PREVIEW_DRAFT, APPLY_DRAFT}:
-            return DRAFT_TOOLS[name]["inputSchema"]
+        if name in RECORD_TOOLS:
+            return RECORD_TOOLS[name]["inputSchema"]
         return router.tools[name]["input_schema"]
 
     def _discard(self, pending):
-        if pending["apply"] == APPLY_DRAFT:
+        if pending["apply"] in RECORD_APPLY:
             pending.pop("receipt", None)
         else:
             self.backends[pending["identity"]][0].connector_discard(pending["preview_id"])
@@ -308,29 +331,39 @@ class ConfirmedWriteSurface:
             if name in DIRECT_WRITE_TOOLS:
                 return router.call_tool(name, arguments)
             if name in WRITE_TOOLS:
+                apply = WRITE_TOOLS[name][1]
+                writer = self.record_writers[grant.identity].get(apply)
                 if len(self.pending) >= self.max_pending:
                     raise ReadSurfaceError("Pending review limit reached")
                 if name in {"preview_portfolio_update", "preview_plan_update"} and arguments["update"]["portfolio_id"] not in grant.portfolio_scope:
                     raise ReadSurfaceError("Requested portfolio is not authorized")
-                if name == PREVIEW_DRAFT:
+                if writer is not None:
                     try:
-                        result = self.strategy_drafts[grant.identity].preview(arguments["update"])
+                        result = writer.preview(arguments["update"])
                     except StrategyDraftRejected as exc:
                         return {"status": "blocked", "error_code": exc.code}
+                    except PrivateResearchRejected as exc:
+                        return {"status": "blocked", "error_code": str(exc)}
+                    except (OSError, sqlite3.Error):
+                        if name != PREVIEW_PRIVATE:
+                            raise
+                        return {"status": "unavailable", "error_code": "private_research_store_unavailable"}
                 else:
                     result = router.call_tool(name, arguments)
                 if result.get("status") != "review_required":
                     return result
                 preview_id = result["preview_id"]
                 try:
-                    review = result if name == PREVIEW_DRAFT else gateway.connector_review(preview_id)
+                    review = result if writer is not None else gateway.connector_review(preview_id)
                 except Exception:
                     gateway.connector_discard(preview_id)
                     raise ReadSurfaceError("Exact write review unavailable") from None
                 ticket = secrets.token_urlsafe(32)
                 expires = min(self.clock() + 300, grant.expires_at.timestamp())
-                if name == PREVIEW_DRAFT:
+                if writer is not None:
                     expires = min(expires, datetime.fromisoformat(review["expires_at"]["value"]).timestamp())
+                    if name == PREVIEW_PRIVATE:
+                        expires = min(expires, token.expires_at)
                 elif name == "preview_plan_update":
                     try:
                         canonical_expiry = datetime.fromisoformat(review["candidate"]["expires_at"]["value"].replace("Z", "+00:00"))
@@ -343,11 +376,11 @@ class ConfirmedWriteSurface:
                     except (KeyError, TypeError, ValueError, AttributeError):
                         gateway.connector_discard(preview_id)
                         raise ReadSurfaceError("Exact write review expiry unavailable") from None
-                approval_mode = "approve_then_apply" if name == PREVIEW_DRAFT else self.config.approval_mode
+                approval_mode = "approve_then_apply" if writer is not None else self.config.approval_mode
                 self.pending[ticket] = {
                     "identity": grant.identity, "preview_id": preview_id,
-                    "apply": WRITE_TOOLS[name][1], "confirmation": result["confirmation"],
-                    "review": copy.deepcopy(review) if name == PREVIEW_DRAFT else review,
+                    "apply": apply, "confirmation": result["confirmation"],
+                    "review": copy.deepcopy(review) if writer is not None else review,
                     "approval_mode": approval_mode,
                     "recovery": copy.deepcopy(result.get("recovery")),
                     "expires": expires,
@@ -372,11 +405,18 @@ class ConfirmedWriteSurface:
                 raise ReadSurfaceError("Authenticated browser approval required")
             pending["state"] = "consumed"
             try:
-                if name == APPLY_DRAFT:
+                writer = self.record_writers[grant.identity].get(name)
+                if writer is not None:
                     try:
-                        result = self.strategy_drafts[grant.identity].apply(pending["review"], pending.get("receipt"))
+                        result = writer.apply(pending["review"], pending.get("receipt"))
                     except StrategyDraftRejected as exc:
                         result = {"status": "blocked", "error_code": exc.code}
+                    except PrivateResearchRejected as exc:
+                        result = {"status": "blocked", "error_code": str(exc)}
+                    except (OSError, sqlite3.Error):
+                        if name != APPLY_PRIVATE:
+                            raise
+                        result = {"status": "unavailable", "error_code": "private_research_store_unavailable"}
                 else:
                     result = router.call_tool(name, arguments)
                 pending["state"] = "applied" if result.get("status") in {"applied", "already_saved"} else "failed"
@@ -508,7 +548,7 @@ class ConfirmedWriteSurface:
                 return self._html("승인 요청을 읽을 수 없습니다.", 503)
             if pending is None:
                 return self._html("요청을 찾을 수 없거나 접근 권한이 없습니다.", 404)
-            client = "대화" if pending["apply"] == APPLY_DRAFT else "Gemini"
+            client = "대화" if pending["apply"] in RECORD_APPLY else "Gemini"
             if pending["state"] != "awaiting_approval":
                 if pending.get("approval_mode") == "approve_and_apply" and "result" in pending:
                     return self._browser_result(pending)
@@ -528,8 +568,8 @@ class ConfirmedWriteSurface:
                     if pending.get("tunnel_draft"):
                         self.tunnel_drafts.browser_decide(ticket, pending["review"], username=username, decision=decision,
                                                          interaction_ref="browser-review:" + interaction_ref)
-                    elif decision == "approve" and pending["apply"] == APPLY_DRAFT:
-                        pending["receipt"] = self.strategy_drafts[pending["identity"]].approve(
+                    elif decision == "approve" and pending["apply"] in RECORD_APPLY:
+                        pending["receipt"] = self.record_writers[pending["identity"]][pending["apply"]].approve(
                             pending["review"], interaction_ref="browser-review:" + interaction_ref,
                         )
                 except Exception:
@@ -540,6 +580,8 @@ class ConfirmedWriteSurface:
                     return self._html("변경을 거절했습니다. 저장하지 않았습니다.")
                 if pending["apply"] == APPLY_DRAFT:
                     return self._html("<p>전략 초안을 승인했습니다. 대화에서 이 미리보기를 적용하면 저장됩니다.</p>")
+                if pending["apply"] == APPLY_PRIVATE:
+                    return self._html("<p>개인 기록을 승인했습니다. 대화에서 이 미리보기를 적용하면 저장됩니다.</p>")
                 if pending.get("approval_mode") == "approve_and_apply":
                     return self._apply_in_browser(pending)
                 return self._html("<p>변경을 승인했습니다. 아직 저장하지 않았습니다.</p><p>Gemini 대화로 돌아가 이 미리보기의 적용을 요청하세요.</p>")
@@ -552,7 +594,8 @@ class ConfirmedWriteSurface:
             pending["browser_session"] = sid
             review = html.escape(json.dumps(pending["review"], ensure_ascii=False, indent=2))
             label = {"apply_knowledge_update": "Knowledge 저장·수정", "apply_portfolio_update": "포트폴리오 관측 정보 갱신",
-                     "apply_plan_update": "조건부 Plan 생성·교체·종료", APPLY_DRAFT: "개인 전략 초안 저장"}[pending["apply"]]
+                     "apply_plan_update": "조건부 Plan 생성·교체·종료", APPLY_DRAFT: "개인 전략 초안 저장",
+                     APPLY_PRIVATE: "비공개 전략 브리핑·개인 관찰 조건 저장"}[pending["apply"]]
             automatic = pending.get("approval_mode") == "approve_and_apply"
             notice = ("확인 버튼을 누르면 아래 변경을 승인하고 저장합니다." if automatic
                       else "승인 후 " + client + "에서 적용해야 저장됩니다.")

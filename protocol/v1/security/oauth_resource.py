@@ -16,6 +16,7 @@ from mcp.server.auth.provider import AccessToken
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from protocol.v1.runtime.strategy_draft import ID_PATTERN, READ_PERMISSION
+from protocol.v1.runtime.private_research import READ_BRIEF, READ_OBSERVATION
 
 
 READ_SCOPE = "investkitchen.read"
@@ -29,6 +30,7 @@ ReadPermission = Literal[
     "market.read", "decision.context.build", "plan.read", "strategy_draft.read",
     "market_edition.read", "research_thesis.read", "research_thesis.write",
     "research_thesis.account_write",
+    "private_briefing.read", "observation_condition.read",
 ]
 ResearchID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
 
@@ -48,6 +50,7 @@ class ReadGrant(BaseModel):
     permissions: tuple[ReadPermission, ...] = Field(min_length=1)
     portfolio_scope: tuple[str, ...] = ()
     strategy_draft_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
+    private_research_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
     market_edition_scope_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     research_thesis_scope_id: ResearchID | None = None
     research_thesis_account_ids: tuple[ResearchID, ...] = ()
@@ -65,6 +68,14 @@ class ReadGrant(BaseModel):
         if (bool(scope) != (READ_PERMISSION in self.permissions) or len(set(scope)) != len(scope)
                 or any(row.portfolio_id not in self.portfolio_scope for row in scope)):
             raise ValueError("Strategy draft read permission requires explicit portfolio/account pairs")
+        return self
+
+    @model_validator(mode="after")
+    def valid_private_research_scope(self):
+        scope = self.private_research_account_scope
+        if (bool(scope) != bool({READ_BRIEF, READ_OBSERVATION}.intersection(self.permissions))
+                or len(set(scope)) != len(scope) or any(row.portfolio_id not in self.portfolio_scope for row in scope)):
+            raise ValueError("Private research reads require explicit portfolio/account pairs")
         return self
 
     @model_validator(mode="after")

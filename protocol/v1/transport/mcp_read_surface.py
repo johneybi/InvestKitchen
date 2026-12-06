@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -13,10 +14,14 @@ from mcp.server.auth.provider import AccessToken
 
 from protocol.v1.adapters.gateway_facade import ReadOnlyGatewayFacade
 from protocol.v1.runtime.market_edition_reader import EDITION_TOOLS, MarketEditionReader
+from protocol.v1.runtime.private_research import PrivateResearchStore
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore, ThesisError, require_id, timestamp
 from protocol.v1.runtime.strategy_draft import READ_PERMISSION, StrategyDraftStore
 from protocol.v1.security.oauth_resource import OAuthResourceConfig, READ_SCOPE, ReadGrant, StrategyDraftAccountScope
 from protocol.v1.transport.stdio_rpc import LocalToolRouter, RequestError
+from protocol.v1.transport.private_research_tools import (
+    CHECK_OBSERVATION, GET_BRIEFS, PRIVATE_READ_PERMISSIONS, PRIVATE_READ_TOOLS, check_observation_pre,
+)
 from protocol.v1.transport.strategy_draft_tools import DRAFT_TOOLS, READ_DRAFT
 
 
@@ -49,6 +54,7 @@ THESIS_TOOLS = {
 
 
 READ_TOOLS = {
+    **dict.fromkeys(PRIVATE_READ_TOOLS),
     **dict.fromkeys(THESIS_TOOLS),
     **dict.fromkeys(EDITION_TOOLS),
     "get_capabilities": None,
@@ -116,12 +122,14 @@ def _context_input(capability: str, payload: dict[str, Any], request: dict[str, 
 class RemoteReadSurface:
     def __init__(self, gateway: ReadOnlyGatewayFacade | None, config: OAuthResourceConfig, *,
                  strategy_drafts: StrategyDraftStore | None = None,
+                 private_research: PrivateResearchStore | None = None,
                  market_edition_database: Path | None = None,
                  market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset(),
                  research_theses: ResearchThesisStore | None = None) -> None:
         self.gateway = gateway
         self.config = config
         self.strategy_drafts = strategy_drafts
+        self.private_research = private_research
         self.market_edition_database = market_edition_database.resolve() if market_edition_database is not None else None
         self.market_edition_intraday_grants = market_edition_intraday_grants
         self.research_theses = research_theses
@@ -137,6 +145,7 @@ class RemoteReadSurface:
         self.schemas.update({name: copy.deepcopy(self.router.tools[name]["input_schema"])
                              for name in READ_TOOLS if name in self.router.tools})
         self.schemas[READ_DRAFT] = copy.deepcopy(DRAFT_TOOLS[READ_DRAFT]["inputSchema"])
+        self.schemas.update({name: tool["inputSchema"] for name, tool in PRIVATE_READ_TOOLS.items()})
         context = self.schemas["build_decision_context"]
         context["properties"]["request"] = _request_schema()
         context["properties"]["request"]["properties"]["requested_context"] = {
@@ -188,6 +197,8 @@ class RemoteReadSurface:
                  and (capability is None or capabilities.get(capability) is True)}
         if self.strategy_drafts is not None and READ_PERMISSION in grant.permissions:
             names.add(READ_DRAFT)
+        if self.private_research is not None:
+            names.update(name for name, permission in PRIVATE_READ_PERMISSIONS.items() if permission in grant.permissions)
         return names | thesis_names
 
     def list_tools(self, token: AccessToken | None) -> list[dict[str, Any]]:
@@ -196,6 +207,7 @@ class RemoteReadSurface:
         if self.gateway is not None:
             catalog.update(self.router.tools)
             catalog[READ_DRAFT] = DRAFT_TOOLS[READ_DRAFT]
+            catalog.update(PRIVATE_READ_TOOLS)
         return [{
             "name": name,
             "description": catalog[name]["description"],
@@ -219,6 +231,8 @@ class RemoteReadSurface:
         arguments = copy.deepcopy(arguments)
         if name in THESIS_TOOLS:
             return self._read_thesis(grant, name, arguments)
+        if name in PRIVATE_READ_TOOLS:
+            return self._read_private_research(grant, name, arguments, available)
         if name == READ_DRAFT:
             account = StrategyDraftAccountScope(portfolio_id=arguments["portfolio_id"], account_id=arguments["account_id"])
             if account not in grant.strategy_draft_account_scope:
@@ -253,6 +267,27 @@ class RemoteReadSurface:
                 rows.append(row)
             result = {**result, "capabilities": rows}
         return result
+
+    def _read_private_research(self, grant, name, arguments, available):
+        account = StrategyDraftAccountScope(portfolio_id=arguments["portfolio_id"], account_id=arguments["account_id"])
+        if account not in grant.private_research_account_scope:
+            raise ReadSurfaceError("Requested account is not authorized")
+        kind = "briefing" if name == GET_BRIEFS else "observation"
+        try:
+            if name != CHECK_OBSERVATION:
+                day_field = "trade_date" if kind == "briefing" else "check_on"
+                return self.private_research.read(grant.subject, kind, day=arguments.pop(day_field, None), **arguments)
+            if arguments.get("skip"):
+                return {"status": "skipped"}
+            result = self.private_research.read(grant.subject, kind, **account.model_dump(), request_id=arguments["request_id"])
+        except (OSError, sqlite3.Error, ValueError, OverflowError):
+            raise ReadSurfaceError("Private research unavailable") from None
+        if result["status"] != "saved":
+            return result
+        read_quote = (lambda symbol: self.gateway.get_market_quote([symbol])) if "get_market_quote" in available else None
+        return check_observation_pre(result["saved"]["record"], scenario=arguments["scenario"],
+                                     verify_current_quote=arguments.get("verify_current_quote", False),
+                                     trigger_reason=arguments.get("trigger_reason"), read_quote=read_quote)
 
     def _read_thesis(self, grant: ReadGrant, name: str, args: dict[str, Any]) -> dict[str, Any]:
         scope = grant.research_thesis_scope_id

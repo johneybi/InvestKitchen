@@ -242,6 +242,19 @@ class ResearchThesisStore:
                     db, scope, thesis_id, edition["thesis"]["version"], account_id)
             return edition
 
+    def available_pin(self, scope, thesis_id, version, as_of):
+        """Check a thesis-only edition and the approval that made it available."""
+        cutoff = timestamp(as_of)
+        with closing(self._connect()) as db:
+            return db.execute("""
+                SELECT 1 FROM thesis_editions AS edition JOIN thesis_approvals AS approval
+                USING (scope, thesis_id, version)
+                WHERE edition.scope=? AND edition.thesis_id=? AND edition.version=?
+                  AND edition.as_of<=? AND approval.approved_at<=?
+                  AND EXISTS (SELECT 1 FROM json_each(approval.selected_groups) WHERE value='thesis')
+                LIMIT 1
+            """, (scope, thesis_id, version, cutoff, datetime.fromisoformat(cutoff).timestamp())).fetchone() is not None
+
     def _evidence(self, db, scope, thesis, supplied):
         pins = {source_key(ref) for ref in thesis["evidence_refs"]}
         if not isinstance(supplied, list) or len(supplied) > len(pins) or len(pins) > 100:
