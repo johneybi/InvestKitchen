@@ -1,0 +1,118 @@
+# Windows 로컬 InvestKitchen 연구 서비스
+
+## 설치와 실행
+
+Ubuntu WSL2에서 IPv4 루프백 `http://127.0.0.1:8090`을 사용한다. Windows와 WSL에서 같은 주소를 사용하며 `localhost`, LAN 주소, 개발 화면 Origin은 차단한다. `18090`과 `8091`은 각 합성 화면 시험 전용이다. 이 프로필은 Linux 사용자 디렉터리의 쓰기 가능한 SQLite와 제품의 연구 HTTP 핸들러를 사용한다. 운영 HTTP MCP는 기존 HTTPS·OAuth 및 Secure 쿠키를 계속 사용한다. [운영 HTTP MCP](gemini-client-usage.ko.md)
+
+PowerShell의 기존 터미널에서 `wsl.exe -d Ubuntu --cd /path/to/InvestKitchen`로 들어간 다음 다음 명령을 실행한다. Python 3.11 이상, `venv`와 Linux `pidfd`가 필요하다. `owner`는 로컬 로그인 이름 예시다. 기존 자료를 연결할 경우 초기화 전에 **원본이 이미 사용한 연구·시장판 범위 ID**를 확인한다.
+
+```bash
+cd /path/to/InvestKitchen
+python3 -m venv "$HOME/.local/share/investkitchen-venv"
+"$HOME/.local/share/investkitchen-venv/bin/python" -m pip install -e '.[dev]'
+ik() { "$HOME/.local/share/investkitchen-venv/bin/python" -m protocol.v1.deployment.local_research "$@"; }
+ik init --subject owner --research-scope my-research --market-scope my-editions
+ik password owner
+ik start
+ik status
+```
+
+`password`는 프롬프트에서 16~512자의 암호를 두 번 받는다. 자동 시험에는 암호를 출력하거나 인수에 넣지 않고 비공개 stdin으로 전달하는 `--password-stdin`을 사용한다. 암호는 scrypt 검증값으로 보관한다. 최초 기동 시 두 SQLite 저장소와 분석법 테이블을 준비한다. 초기화 재호출은 기존 설정을 보존하고 실패한다.
+
+Windows CLI 확인은 다음과 같다.
+
+```powershell
+curl.exe --noproxy "*" -fsS http://127.0.0.1:8090/healthz
+wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/share/investkitchen-venv/bin/python" -m protocol.v1.deployment.local_research status'
+```
+
+`ik stop`은 이 프로필의 작업자에 종료 신호를 보내고 잠금이 풀릴 때까지 기다린다. `ik restart`는 종료한 뒤 같은 설정과 상태로 기동한다. `ik status`는 실행 중이면 0, 종료 상태면 1, 이상이면 2를 반환한다. `start`는 프로필 잠금과 포트 선점으로 중복 실행을 막는다. 파일에 남은 이전 PID가 있어도 잠금이 풀렸으면 `start`를 다시 실행한다. 건강 확인이 실패하면 `run/service.log`를 확인한다. WSL을 종료하거나 PC를 재부팅한 뒤에는 `start`를 실행한다. 평상시에는 기동 터미널에서 분리되며 Windows 자동 시작 설정이 필요 없다.
+
+<a id="desktop-contract"></a>
+
+## ② 데스크톱 연결
+
+지원 URL은 **`http://127.0.0.1:8090`**이다. 로그인 페이지와 서버 검토 화면을 같은 서비스 Origin의 동일한 브라우저 또는 WebView 프로필에서 연다. 기존 앱 페이지가 다른 Origin이면 이 서비스에 웹 렌더러에서 직접 cross-origin 요청을 보내는 방식은 차단된다. 렌더러가 별도 Origin을 유지하는 앱은 네이티브 계층에서 로그인 WebView의 쿠키 저장소를 사용해 서비스 호출과 검토 화면을 같은 세션에 연결한다. 쿠키 문자열은 일반 앱 렌더러에 노출하지 않는다. 원격 NAS의 Bearer 토큰은 별도 계약이다.
+
+| 요청 | 계약 |
+|---|---|
+| `GET /login` | 사용자에게 서버 로그인 폼을 표시한다. 정상 로그인은 `/login/complete`로 이동한다. |
+| `POST /api/v1/local-session` | 네이티브 HTTP 클라이언트는 JSON `subject`, `password`를 보내 201과 세션 쿠키를 받는다. |
+| `GET /api/v1/local-session` | 세션의 `subject`, `permissions`, `csrf`, `expires_at`, `absolute_expires_at`을 반환한다. 두 만료 시각은 Unix 초다. |
+| `POST /api/v1/local-session/refresh` | 유효한 쿠키와 `X-CSRF-Token`으로 마지막 명시적 갱신부터 15분 유효 기간을 다시 확보한다. 최초 발급의 최대 8시간을 넘을 수 없다. 진행 중인 미리보기와 연결을 유지한다. |
+| `POST /api/v1/local-session/logout` | 세션을 서버에서 철회하고 쿠키를 지운다. JSON 경로는 `X-CSRF-Token`으로 요청해 204를 받는다. 로그인 완료 페이지에는 서버 로그아웃 폼이 있다. |
+| `GET /api/v1/market-editions/{edition_id}` | T29 고정 UUID 판을 기존 응답으로 읽는다. 목록에 표시할 판 ID는 기존 Analyst 목록·참조를 사용한다. |
+| `GET /api/v1/research-theses` 또는 `/{thesis_id}` | T31 목록과 상세. 목록은 `subject_id`, `horizon`, `from`, `to`, `after`, `limit`을 지원한다. 상세에는 `version`, `as_of`, 허용된 `account_id`를 지정할 수 있다. |
+| `POST /api/v1/research-theses/{thesis_id}/previews` | 기존 T31 형식의 `base_version`, `changes`, `selected_groups`와 `X-CSRF-Token`을 보낸다. 응답의 `review_path`를 동일한 로그인 세션에 연다. |
+| `GET /api/v1/mentor-history` | `as_of`와 `subject_ref` 또는 `claim_id`를 보낸다. 사용자의 연구 범위에 있는 승인 Knowledge에서 읽는다. |
+| `GET /api/v1/analysis-methods` 또는 `/{method_id}` | 연구 범위의 분석법 목록과 판본을 조회한다. |
+| `POST /api/v1/analysis-methods/{method_id}/previews` | 기존 분석법 요청을 보내고 서버가 같은 범위의 멘토 원문과 대조한다. 응답의 `review_path`를 동일한 세션에 연다. |
+
+모든 변경 요청에는 정확히 `Origin: http://127.0.0.1:8090`이 필요하다. 로그인 쿠키 `investkitchen_local_session_8090`은 host-only, `HttpOnly`, `SameSite=Strict`, `Path=/`다. 이 루프백 HTTP 프로필에서는 Secure 플래그를 설정하지 않는다. 브라우저 프로필을 다른 로컬 웹 서비스와 공유할 때도 쿠키는 호스트 단위로 전송될 수 있으므로, 데스크톱에서는 전용 WebView 프로필을 사용한다. 쿠키·암호·CSRF를 URL, 앱 설정, 호출 로그에 남기지 않는다. `401`이면 다시 로그인한다. 만료·로그아웃·암호 재등록 후에는 새 세션에서 미리보기를 다시 만든다.
+
+미리보기에는 만료 시각이 있으며 정상 유효 시간은 최대 5분이다. 브라우저의 승인 버튼이 `action=approve`, `csrf`, `content_hash`를 해당 검토 URL로 보낸다. 미리보기만 받은 상태에서는 자료가 저장되지 않는다. 사용자가 검토 화면에서 승인한 뒤 정확한 판본 번호로 다시 읽는다. 응답을 잃으면 재조회하고, 기준판 또는 내용 해시 충돌로 409가 오면 다시 미리본다. 읽기 권한이 부족하면 403, 다른 범위의 판·가설·계좌·검토 주소는 404다.
+
+기본 소유자는 T29 읽기, T31 본문 읽기·승인 저장, 멘토 읽기, 분석법 읽기·승인 저장을 부여받는다. 사용자·권한은 중지한 뒤 `config/profile.json`의 `grants`에서 관리한다. 다른 사용자를 추가할 때는 `subject`, `permissions`, 권한에 필요한 범위 ID를 기입하고 `ik password <subject>`를 실행한다. `market_edition.read`에는 `market_edition_scope_id`, `research_thesis.read`에는 `research_thesis_scope_id`가 필요하다. `research_thesis.account_write`는 명시한 `research_thesis_account_ids`에만 허용된다. 이 권한은 가설의 계좌별 맥락에 해당한다. 실제 계좌 보유·현금 갱신은 ③의 T24에서 `preview_portfolio_update`, 신뢰 승인, `apply_portfolio_update`, `get_portfolio_state` 계약을 사용한다. 이 프로필에 T24 또는 계좌·브로커 커넥터를 노출하지 않는다. [T24 계약](manual-account-updates.md) · [분석법·승인 예제](../protocol/v1/tests/test_analysis_methods.py)
+
+## 자료 등록과 복구
+
+기본 프로필은 `~/.local/share/investkitchen`이다. 다른 프로필은 명령 앞에 `--root <WSL의 전용 경로>`를 붙인다. Linux 파일시스템에서 WSL 사용자 소유의 `0700` 디렉터리를 사용한다. `config/`와 `state/`는 Git 밖에 보관한다. `run/`은 잠금, PID, 로그만 보관한다.
+
+- T29에는 **이미 접수한** 시장판 DB의 일관된 SQLite 백업을 `state/editions.sqlite`로 둔다. T31과 분석법에는 이미 승인한 연구 DB의 백업을 `state/research.sqlite`로 둔다. 새 프로필을 `init`한 뒤 최초 `password` 또는 `start` 전에, 두 목적지 파일이 존재하지 않는 것을 확인하고 백업 파일을 복사한다. 원본 서비스 또는 발행기가 쓰고 있다면 SQLite Backup API로 만든 백업을 사용한다. 판 ID, 범위 ID, 기존 승인·자료 이력은 유지한다. 기존 대상 DB에 합칠 때는 기존 수신·승인 흐름을 사용한다. [시장판 수신 계약](preopen-market-edition-contract.ko.md)
+- 이미 승인한 멘토 Knowledge는 쓰기가 멈춘 백업에서 대상 `state/knowledge/<research_thesis_scope_id>/knowledge-journal.jsonl`이 없을 때 복사한다. 범위마다 별도의 저널을 둔다. 원문만 있다면 기존 T25의 출처·화자·시각·인용 위치가 포함된 미리보기와 신뢰 승인으로 등록한다. 기존 승인 도구의 쓰기 루트를 해당 범위 디렉터리로 지정한다. `native_knowledge_cli preview`와 `apply`의 `--native-store-root`는 동일해야 하며, `apply`에는 별도 신뢰 승인 저장소, principal, grant, 해당 미리보기의 승인 증거가 필요하다. 다음에 조사할 가설은 T31에, 멘토 자료를 바탕으로 한 분석 절차는 분석법 미리보기와 승인으로 저장한다. [Knowledge 등록 CLI](../protocol/v1/deployment/native_knowledge_cli.py) · [기존 등록·정정 계약](gemini-confirmed-writes.ko.md)
+- 파일 손상이나 잘못된 변경에서 복구할 때는 기존 프로필을 보존한 채 **새 루트**에서 중지 상태의 백업을 연다. `revoke-sessions`는 복구본에 들어 있던 이전 세션과 미결 검토를 철회한다. 승인된 판본은 보존한다. 파일 복사를 하는 동안 이 프로필을 대상으로 쓰는 발행·등록 작업도 중지한다.
+
+```bash
+ik stop
+umask 077
+profile="$HOME/.local/share/investkitchen"
+backup="$(mktemp -d "$HOME/investkitchen-backup.XXXXXXXX")"
+cp -a "$profile/config" "$profile/state" "$backup/"
+restore="$(mktemp -d "$HOME/investkitchen-restored.XXXXXXXX")"
+cp -a "$backup/config" "$backup/state" "$restore/"
+ik --root "$restore" revoke-sessions
+ik --root "$restore" start
+ik --root "$restore" status
+```
+
+## 합성 검증 재현
+
+WSL의 저장소 루트에서 실행한다. 합성 시험은 자체 임시 루트·무작위 루프백 포트·암호를 사용하며 실제 서비스 컨트롤러와 HTTP 프로세스를 종료한다.
+
+```bash
+export INVEST_TEST_ANALYST_SCRIPTS=/path/to/invest-analyst/skills/draft-hachangwan-premarket/scripts
+export T09_ANALYST_ROOT=/path/to/invest-analyst
+test -f "$INVEST_TEST_ANALYST_SCRIPTS/run_trading_materials.py"
+py="$HOME/.local/share/investkitchen-venv/bin/python"
+"$py" -m pytest -q protocol/v1/tests/test_local_research_service.py \
+  protocol/v1/tests/test_t29_market_edition_http.py protocol/v1/tests/test_t31_research_thesis_http.py \
+  protocol/v1/tests/test_t31_mcp.py protocol/v1/tests/test_mentor_history.py \
+  protocol/v1/tests/test_analysis_methods.py protocol/v1/tests/test_research_dispatch.py
+```
+
+Windows 체크아웃의 CRLF 셸 스크립트가 섞이지 않도록 전체 회귀는 커밋 파일을 Linux 임시 디렉터리에 풀어 실행한다. 명시적으로 공유 권한을 만드는 진단 시험을 위해 회귀 프로세스에는 `umask 022`를 적용한다.
+
+```bash
+snapshot="$(mktemp -d)"
+git archive HEAD | tar -xf - -C "$snapshot"
+(cd "$snapshot" && umask 022 && "$py" -m pytest -q protocol/v1/tests deploy/synology/tests)
+```
+
+Synology 모의 구성 검사에 Linux Docker/Compose CLI가 필요하다. Ubuntu 24.04에서 Windows Docker 연동이 꺼져 있다면 격리한 CLI만 사용할 수 있다. 이미 Linux Docker Compose가 작동한다면 다음 준비는 생략한다.
+
+```bash
+cli="$(mktemp -d)"
+(
+  cd "$cli" || exit
+  apt-get download docker.io docker-compose-v2 || exit
+  for pkg in ./*.deb; do dpkg-deb -x "$pkg" extracted || exit; done
+)
+mkdir -p "$cli/bin" "$cli/config/cli-plugins"
+ln -s "$cli/extracted/usr/libexec/docker/cli-plugins/docker-compose" "$cli/config/cli-plugins/docker-compose"
+printf '#!/bin/sh\nexport DOCKER_CONFIG="%s/config"\nexec "%s/extracted/usr/bin/docker" "$@"\n' "$cli" "$cli" > "$cli/bin/docker"
+chmod 700 "$cli/bin/docker"
+export PATH="$cli/bin:$PATH"
+docker compose version
+```
+
+패키징된 수신기 시험은 별도 이미지와 데몬 환경을 요구한다. Windows CLI 접속은 합성 프로필로 확인했다. 실제 사용자의 로그인, 원본 자료 등록, GUI 승인과 재조회는 ②의 인수에서 확인한다.

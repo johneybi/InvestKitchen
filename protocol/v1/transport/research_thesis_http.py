@@ -106,15 +106,21 @@ def positive_int(value, limit):
 
 
 class ResearchThesisHTTP:
+    api_path = API
     session_cookie = COOKIE
     session_write_scope = THESIS_WRITE_SCOPE
     session_write_permissions = {THESIS_WRITE_PERMISSION, THESIS_ACCOUNT_WRITE_PERMISSION}
     read_permission = THESIS_READ_PERMISSION
     render_review = staticmethod(review_page)
 
-    def __init__(self, store, config, *, loopback_origin=None):
+    def __init__(self, store, config=None, *, loopback_origin=None, local_session=None):
         self.store = store
         self.config = config
+        self.local_session = local_session
+        if local_session is not None:
+            self.origin = local_session.origin
+            self.host = urlsplit(self.origin).netloc
+            return
         self.origin = "https://" + urlsplit(config.resource_url).netloc
         self.secure_cookie = loopback_origin is None
         if loopback_origin:
@@ -136,6 +142,8 @@ class ResearchThesisHTTP:
         return token, grant
 
     async def _session(self, request):
+        if self.local_session is not None:
+            return await self.local_session.identity(request)
         cookie = request.cookies.get(self.session_cookie, "")
         if not TOKEN.fullmatch(cookie):
             raise ThesisError(401, "session_required")
@@ -146,7 +154,9 @@ class ResearchThesisHTTP:
         return session, grant
 
     async def _read_grant(self, request):
-        if request.headers.get("authorization") is not None:
+        if self.local_session is not None:
+            _, grant = await self._session(request)
+        elif request.headers.get("authorization") is not None:
             _, grant = self._bearer()
         else:
             if self.session_cookie not in request.cookies:
@@ -284,7 +294,7 @@ class ResearchThesisHTTP:
                 response.headers["Cache-Control"] = "no-store"
                 return response
             headers = {"Cache-Control": "no-store"}
-            if status == 401:
+            if status == 401 and self.local_session is None:
                 headers["WWW-Authenticate"] = 'Bearer error="invalid_token"'
             return JSONResponse(data, status_code=status, headers=headers)
         return run
@@ -292,12 +302,17 @@ class ResearchThesisHTTP:
 
     def routes(self):
         return [
+            *self.session_routes(),
             Route(API, self.endpoint(self.list_theses), methods=["GET"]),
-            Route(API + "/session", self.endpoint(self.start_session), methods=["POST"]),
             Route(API + "/{thesis_id}", self.endpoint(self.detail), methods=["GET"]),
             Route(API + "/{thesis_id}/previews", self.endpoint(self.preview), methods=["POST"]),
             Route(REVIEW + "/{review_id}", self.endpoint(self.review, browser=True), methods=["GET", "POST"]),
         ]
+
+    def session_routes(self):
+        if self.local_session is not None:
+            return []
+        return [Route(self.api_path + "/session", self.endpoint(self.start_session), methods=["POST"])]
 
 
 def create_research_thesis_app(store, verifier, *, loopback_origin, extra_routes=()):

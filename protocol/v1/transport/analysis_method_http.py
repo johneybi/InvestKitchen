@@ -16,6 +16,7 @@ REVIEW = "/analysis-method-review"
 
 
 class AnalysisMethodHTTP(ResearchThesisHTTP):
+    api_path = API
     session_cookie = "analysis_method_session"
     session_write_scope = METHOD_WRITE_SCOPE
     session_write_permissions = {METHOD_WRITE_PERMISSION}
@@ -77,8 +78,8 @@ class AnalysisMethodHTTP(ResearchThesisHTTP):
 
     def routes(self):
         return [
+            *self.session_routes(),
             Route(API, self.endpoint(self.list_methods), methods=["GET"]),
-            Route(API + "/session", self.endpoint(self.start_session), methods=["POST"]),
             Route(API + "/{method_id}", self.endpoint(self.detail), methods=["GET"]),
             Route(API + "/{method_id}/previews", self.endpoint(self.preview), methods=["POST"]),
             Route(REVIEW + "/{review_id}", self.endpoint(self.review, browser=True), methods=["GET", "POST"]),

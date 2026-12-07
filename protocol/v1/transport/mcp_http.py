@@ -62,9 +62,23 @@ if TYPE_CHECKING:
 MARKET_EDITION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
-def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
+def _read_auth_middleware(surface):
+    if surface is None:
+        return []
     resource = surface.config
     metadata_url = build_resource_metadata_url(AnyHttpUrl(resource.resource_url))
+    return [Middleware(RequireAuthMiddleware, required_scopes=list(resource.required_scopes),
+                       resource_metadata_url=metadata_url)]
+
+
+async def _read_route_grant(request, surface, local_session):
+    if local_session is not None:
+        _, grant = await local_session.identity(request)
+        return grant
+    return surface.grant(get_access_token())
+
+
+def _market_edition_route(surface: RemoteReadSurface | None, database: Path, *, local_session=None) -> Route:
 
     def read_edition(edition_id: str, scope_id: str, allow_intraday: bool) -> dict:
         reader = MarketEditionReader(database, scope_id=scope_id, allow_intraday=allow_intraday)
@@ -72,7 +86,7 @@ def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
 
     async def get_edition(request):
         try:
-            grant = surface.grant(get_access_token())
+            grant = await _read_route_grant(request, surface, local_session)
         except ReadSurfaceError:
             return JSONResponse({"error": "invalid_token"}, status_code=401,
                                 headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
@@ -81,7 +95,7 @@ def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
         edition_id = request.path_params["edition_id"]
         if MARKET_EDITION_ID.fullmatch(edition_id) is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
-        allow_intraday = (grant.subject, grant.client_id) in surface.market_edition_intraday_grants
+        allow_intraday = surface is not None and (grant.subject, grant.client_id) in surface.market_edition_intraday_grants
         result = await anyio.to_thread.run_sync(
             read_edition, edition_id, grant.market_edition_scope_id, allow_intraday,
         )
@@ -92,17 +106,13 @@ def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
         return JSONResponse(result)
 
     return Route("/api/v1/market-editions/{edition_id}", get_edition, methods=["GET"],
-                 middleware=[Middleware(RequireAuthMiddleware, required_scopes=list(resource.required_scopes),
-                                        resource_metadata_url=metadata_url)])
+                 middleware=_read_auth_middleware(surface))
 
 
-def mentor_history_route(surface, store) -> Route:
-    resource = surface.config
-    metadata_url = build_resource_metadata_url(AnyHttpUrl(resource.resource_url))
-
+def mentor_history_route(surface, store_for_grant, *, local_session=None) -> Route:
     async def get_history(request):
         try:
-            grant = surface.grant(get_access_token())
+            grant = await _read_route_grant(request, surface, local_session)
         except ReadSurfaceError:
             return JSONResponse({"error": "invalid_token"}, status_code=401,
                                 headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
@@ -113,7 +123,8 @@ def mentor_history_route(surface, store) -> Route:
             if "as_of" not in args:
                 raise ValueError("Missing cutoff")
             limit = positive_int(args.get("limit", "20"), 50)
-            result = await anyio.to_thread.run_sync(lambda: read_mentor_history(store, args, limit=limit))
+            result = await anyio.to_thread.run_sync(
+                lambda: read_mentor_history(store_for_grant(grant), args, limit=limit))
         except ValueError:
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         except (OSError, RuntimeError):
@@ -121,8 +132,7 @@ def mentor_history_route(surface, store) -> Route:
         return JSONResponse(result)
 
     return Route("/api/v1/mentor-history", get_history, methods=["GET"],
-                 middleware=[Middleware(RequireAuthMiddleware, required_scopes=list(resource.required_scopes),
-                                        resource_metadata_url=metadata_url)])
+                 middleware=_read_auth_middleware(surface))
 
 
 class NoStoreMiddleware:
@@ -379,7 +389,7 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     if surface.market_edition_database is not None:
         app.router.routes.append(_market_edition_route(surface, surface.market_edition_database))
     if getattr(gateway, "native_knowledge", None) is not None:
-        app.router.routes.append(mentor_history_route(surface, gateway.native_knowledge))
+        app.router.routes.append(mentor_history_route(surface, lambda grant: gateway.native_knowledge))
         if whisper_excerpts is not None:
             app.router.routes.append(whisper_excerpt_route(
                 surface, gateway.native_knowledge, whisper_excerpts, market_edition_database,
@@ -397,6 +407,39 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         (*verifier.config.required_scopes, WRITE_SCOPE) if writes is not None else ()
     ))
     return app
+
+
+def create_local_research_app(sessions, *, port, market_edition_database, knowledge_for_scope):
+    """Serve the product research routes with OS-provisioned local user sessions."""
+    from starlette.applications import Starlette
+
+    from protocol.v1.runtime.research_thesis_store import ThesisError
+    from protocol.v1.transport.local_session_http import (
+        LocalSessionHTTP, LoopbackBoundary, session_error, session_unavailable,
+    )
+
+    async def health(request):
+        return JSONResponse({"status": "ok", "profile": "local-research"})
+
+    local_session = LocalSessionHTTP(sessions, port)
+    methods = AnalysisMethodStore(
+        sessions.database, clock=sessions.clock,
+        lookup_for_scope=lambda scope: history_lookup(knowledge_for_scope(scope)),
+    )
+    methods.initialize()
+    return Starlette(
+        routes=[
+            Route("/healthz", health, methods=["GET"]),
+            *local_session.routes(),
+            _market_edition_route(None, market_edition_database, local_session=local_session),
+            mentor_history_route(None, lambda grant: knowledge_for_scope(grant.research_thesis_scope_id),
+                                 local_session=local_session),
+            *ResearchThesisHTTP(sessions, local_session=local_session).routes(),
+            *AnalysisMethodHTTP(methods, local_session=local_session).routes(),
+        ],
+        middleware=[Middleware(LoopbackBoundary, port=port), Middleware(NoStoreMiddleware)],
+        exception_handlers={ThesisError: session_error, sqlite3.Error: session_unavailable},
+    )
 
 
 def check_private_research_references(update, *, owner, thesis_scope, research_theses, strategy_drafts):

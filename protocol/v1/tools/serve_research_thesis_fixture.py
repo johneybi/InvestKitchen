@@ -93,7 +93,8 @@ def create_fixture(database, origin, *, clock=time.time, method_lookup=None, whi
         knowledge, reader, market = whisper
         surface = RemoteReadSurface(None, config, research_theses=store,
                                     market_edition_intraday_grants=frozenset({("writer", "synthetic-t31-browser")}))
-        extra = [*extra, mentor_history_route(surface, knowledge), whisper_excerpt_route(surface, knowledge, reader, market)]
+        extra = [*extra, mentor_history_route(surface, lambda grant: knowledge),
+                 whisper_excerpt_route(surface, knowledge, reader, market)]
     return store, create_research_thesis_app(store, verifier, loopback_origin=origin, extra_routes=extra), bearer
 
 
