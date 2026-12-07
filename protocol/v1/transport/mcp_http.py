@@ -409,11 +409,12 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     return app
 
 
-def create_local_research_app(sessions, *, port, market_edition_database, knowledge_for_scope):
+def create_local_research_app(sessions, *, port, market_edition_database, knowledge_for_scope, portfolio_stores=None):
     """Serve the product research routes with OS-provisioned local user sessions."""
     from starlette.applications import Starlette
 
     from protocol.v1.runtime.research_thesis_store import ThesisError
+    from protocol.v1.transport.local_portfolio_http import LocalPortfolioHTTP
     from protocol.v1.transport.local_session_http import (
         LocalSessionHTTP, LoopbackBoundary, session_error, session_unavailable,
     )
@@ -436,6 +437,7 @@ def create_local_research_app(sessions, *, port, market_edition_database, knowle
                                  local_session=local_session),
             *ResearchThesisHTTP(sessions, local_session=local_session).routes(),
             *AnalysisMethodHTTP(methods, local_session=local_session).routes(),
+            *(LocalPortfolioHTTP(local_session, *portfolio_stores).routes() if portfolio_stores else []),
         ],
         middleware=[Middleware(LoopbackBoundary, port=port), Middleware(NoStoreMiddleware)],
         exception_handlers={ThesisError: session_error, sqlite3.Error: session_unavailable},

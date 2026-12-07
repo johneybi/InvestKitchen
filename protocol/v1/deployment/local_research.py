@@ -71,6 +71,21 @@ class Profile:
             raise ServiceError("Knowledge must be stored inside its own scope directory.")
         return path
 
+    def portfolio_stores(self):
+        from protocol.v1.runtime.native_write_store import NativeWriteStore
+        from protocol.v1.runtime.portfolio_checkpoint import PortfolioCheckpointStore
+
+        checkpoints = PortfolioCheckpointStore(self.state / "portfolio-checkpoints")
+        writes = NativeWriteStore(self.state / "portfolio-journal")
+        for name, store in (("portfolio-checkpoints", checkpoints), ("portfolio-journal", writes)):
+            directory = self.state / name
+            directory.mkdir(mode=0o700, exist_ok=True)
+            private_directory(directory)
+            for path in (store.journal_path, store.lock_path):
+                if path.is_symlink() or (path.exists() and not path.is_file()):
+                    raise ServiceError("Portfolio journals must be regular files inside the profile.")
+        return checkpoints, writes
+
     def init(self, args):
         if self.config.exists():
             raise ServiceError("Profile already initialized. Its configuration was preserved.")
@@ -276,7 +291,8 @@ def serve(profile, args):
             store.read_journal()
             knowledge[scope] = store
         app = create_local_research_app(sessions, port=port, market_edition_database=profile.editions,
-                                        knowledge_for_scope=knowledge.__getitem__)
+                                        knowledge_for_scope=knowledge.__getitem__,
+                                        portfolio_stores=profile.portfolio_stores())
         config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="warning",
                                  proxy_headers=False, ws="none", timeout_graceful_shutdown=8)
         uvicorn.Server(config).run(sockets=[listener])
