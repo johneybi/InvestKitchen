@@ -409,7 +409,8 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     return app
 
 
-def create_local_research_app(sessions, *, port, market_edition_database, knowledge_for_scope, portfolio_stores=None):
+def create_local_research_app(sessions, *, port, market_edition_database, knowledge_for_scope, portfolio_stores=None,
+                              profile_id=None):
     """Serve the product research routes with OS-provisioned local user sessions."""
     from starlette.applications import Starlette
 
@@ -420,7 +421,7 @@ def create_local_research_app(sessions, *, port, market_edition_database, knowle
     )
 
     async def health(request):
-        return JSONResponse({"status": "ok", "profile": "local-research"})
+        return JSONResponse({"status": "ok", "profile": "local-research", "port": port, "profile_id": profile_id})
 
     local_session = LocalSessionHTTP(sessions, port)
     methods = AnalysisMethodStore(

@@ -100,6 +100,9 @@ def test_local_product_http_and_restart(tmp_path):
     ]
     config_path.write_text(json.dumps(config))
     prior = config_path.read_bytes()
+    endpoint = json.loads(cli(root, "endpoint").stdout)
+    assert endpoint == {"port": port, "profile_id": config["profile_id"]}
+    assert re.fullmatch(r"[0-9a-f]{32}", endpoint["profile_id"])
     cli(root, "init", "--subject", OWNER, "--research-scope", RESEARCH, "--market-scope", MARKET, expected=2)
     assert config_path.read_bytes() == prior
     cli(root, "start", expected=2)
@@ -112,6 +115,19 @@ def test_local_product_http_and_restart(tmp_path):
                                          text=True, capture_output=True, timeout=30), range(2)))
         assert sorted(job.returncode for job in starts) == [0, 2], [job.stderr for job in starts]
         cli(root, "status")
+        assert "already running" in cli(root, "start", expected=2).stderr
+        try:
+            config_path.write_text(json.dumps({**config, "profile_id": secrets.token_hex(16)}))
+            assert "differs" in cli(root, "status", expected=2).stderr
+            assert "differs" in cli(root, "start", expected=2).stderr
+            assert "differs" in cli(root, "restart", expected=2).stderr
+            config_path.write_text(json.dumps({**config, "port": free_port()}))
+            assert "differs" in cli(root, "status", expected=2).stderr
+            config_path.write_text(json.dumps({**config, "port": 8091}))
+            assert "fixtures" in cli(root, "restart", expected=2).stderr
+        finally:
+            config_path.write_bytes(prior)
+        cli(root, "status")
         init(recovered, port)
         provision(recovered, OWNER)
         assert "reserve" in cli(recovered, "start", expected=2).stderr
@@ -119,7 +135,9 @@ def test_local_product_http_and_restart(tmp_path):
         with (httpx.Client(base_url=origin, trust_env=False) as writer,
               httpx.Client(base_url=origin, trust_env=False) as reader,
               httpx.Client(base_url=origin, trust_env=False) as other):
-            assert writer.get("/healthz").json()["profile"] == "local-research"
+            assert writer.get("/healthz").json() == {"status": "ok", "profile": "local-research", **endpoint}
+            assert writer.get("/healthz", headers={"Host": "127.0.0.1:8090"}).status_code == 400
+            assert writer.get("/healthz", headers={"Origin": "http://127.0.0.1:8091"}).status_code == 403
             assert writer.get(THESES).status_code == 401
             assert writer.get(THESES, headers={"Host": f"localhost:{port}"}).status_code == 400
             assert writer.get(THESES, headers={"Origin": "http://127.0.0.1:18090"}).status_code == 403
@@ -202,6 +220,8 @@ def test_local_product_http_and_restart(tmp_path):
             with pytest.raises(httpx.ConnectError):
                 writer.get("/healthz")
             cli(root, "restart")
+            assert json.loads(cli(root, "endpoint").stdout) == endpoint
+            assert writer.get("/healthz").json()["profile_id"] == endpoint["profile_id"]
             login(writer, OWNER, passwords[OWNER], origin)
             assert writer.get(thesis + "?version=2").json() == second
             assert writer.get(edition).status_code == writer.get(method).status_code == 200
@@ -230,6 +250,40 @@ def test_local_product_http_and_restart(tmp_path):
                 assert writer.get(edition).status_code == writer.get(method).status_code == 200
             finally:
                 cli(restored, "stop")
+    finally:
+        cli(root, "stop")
+
+
+@pytest.mark.parametrize("port", ["1023", "65536", "not-a-port", "8091", "18090"])
+def test_init_rejects_invalid_and_fixture_ports(tmp_path, port):
+    root = tmp_path / "profile"
+    cli(root, "init", "--port", port, "--subject", OWNER,
+        "--research-scope", RESEARCH, "--market-scope", MARKET, expected=2)
+    assert not (root / "config/profile.json").exists()
+
+
+def test_legacy_profile_keeps_its_config_and_can_export_endpoint(tmp_path):
+    root = tmp_path / "profile"
+    cli(root, "init", "--subject", OWNER, "--research-scope", RESEARCH, "--market-scope", MARKET)
+    config_path = root / "config/profile.json"
+    config = json.loads(config_path.read_text())
+    assert config["port"] == 8090
+    del config["profile_id"]
+    config_path.write_text(json.dumps(config))
+    assert json.loads(cli(root, "endpoint").stdout) == {"port": 8090, "profile_id": None}
+    # Use an isolated listener for the legacy file, preserving the same old schema.
+    config["port"] = free_port()
+    config_path.write_text(json.dumps(config))
+    previous = config_path.read_bytes()
+    provision(root, OWNER)
+    try:
+        cli(root, "start")
+        cli(root, "status")
+        endpoint = json.loads(cli(root, "endpoint").stdout)
+        with httpx.Client(trust_env=False) as client:
+            health = client.get(f'http://127.0.0.1:{config["port"]}/healthz').json()
+        assert health == {"status": "ok", "profile": "local-research", **endpoint}
+        assert config_path.read_bytes() == previous
     finally:
         cli(root, "stop")
 

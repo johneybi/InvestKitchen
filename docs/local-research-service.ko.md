@@ -2,7 +2,7 @@
 
 ## 설치와 실행
 
-Ubuntu WSL2에서 IPv4 루프백 `http://127.0.0.1:8090`을 사용한다. Windows와 WSL에서 같은 주소를 사용하며 `localhost`, LAN 주소, 개발 화면 Origin은 차단한다. `18090`과 `8091`은 각 합성 화면 시험 전용이다. 이 프로필은 Linux 사용자 디렉터리의 쓰기 가능한 SQLite와 제품의 연구 HTTP 핸들러를 사용한다. 운영 HTTP MCP는 기존 HTTPS·OAuth 및 Secure 쿠키를 계속 사용한다. [운영 HTTP MCP](gemini-client-usage.ko.md)
+Ubuntu WSL2에서 IPv4 루프백만 사용한다. Windows와 WSL에서 같은 주소를 사용하며 `localhost`, LAN 주소, 개발 화면 Origin은 차단한다. `18090`과 `8091`은 각 합성 화면 시험 전용이다. 이 프로필은 Linux 사용자 디렉터리의 쓰기 가능한 SQLite와 제품의 연구 HTTP 핸들러를 사용한다. 운영 HTTP MCP는 기존 HTTPS·OAuth 및 Secure 쿠키를 계속 사용한다. [운영 HTTP MCP](gemini-client-usage.ko.md)
 
 PowerShell의 기존 터미널에서 `wsl.exe -d Ubuntu --cd /path/to/InvestKitchen`로 들어간 다음 다음 명령을 실행한다. Python 3.11 이상, `venv`와 Linux `pidfd`가 필요하다. `owner`는 로컬 로그인 이름 예시다. 기존 자료를 연결할 경우 초기화 전에 **원본이 이미 사용한 연구·시장판 범위 ID**를 확인한다.
 
@@ -11,7 +11,7 @@ cd /path/to/InvestKitchen
 python3 -m venv "$HOME/.local/share/investkitchen-venv"
 "$HOME/.local/share/investkitchen-venv/bin/python" -m pip install -e '.[dev]'
 ik() { "$HOME/.local/share/investkitchen-venv/bin/python" -m protocol.v1.deployment.local_research "$@"; }
-ik init --subject owner --research-scope my-research --market-scope my-editions
+ik init --port 28090 --subject owner --research-scope my-research --market-scope my-editions
 ik password owner
 ik start
 ik status
@@ -19,20 +19,24 @@ ik status
 
 `password`는 프롬프트에서 16~512자의 암호를 두 번 받는다. 자동 시험에는 암호를 출력하거나 인수에 넣지 않고 비공개 stdin으로 전달하는 `--password-stdin`을 사용한다. 암호는 scrypt 검증값으로 보관한다. 최초 기동 시 두 SQLite 저장소와 분석법 테이블을 준비한다. 초기화 재호출은 기존 설정을 보존하고 실패한다.
 
+8090이 이미 사용 중이라면 예를 들어 **28090**을 설정할 수 있다. 필요한 포트가 Windows와 WSL에서 모두 비어 있는지 시작 전에 확인한다. 8090이 비어 있고 기존 설정으로 정상 동작하는 환경에서는 8090 기본값과 기존 `config/profile.json`을 그대로 사용할 수 있다. 유효한 포트는 1024~65535이며 합성 전용 8091과 18090을 제외한다.
+
 Windows CLI 확인은 다음과 같다.
 
 ```powershell
-curl.exe --noproxy "*" -fsS http://127.0.0.1:8090/healthz
+curl.exe --noproxy "*" -fsS http://127.0.0.1:28090/healthz
 wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/share/investkitchen-venv/bin/python" -m protocol.v1.deployment.local_research status'
 ```
 
-`ik stop`은 이 프로필의 작업자에 종료 신호를 보내고 잠금이 풀릴 때까지 기다린다. `ik restart`는 종료한 뒤 같은 설정과 상태로 기동한다. `ik status`는 실행 중이면 0, 종료 상태면 1, 이상이면 2를 반환한다. `start`는 프로필 잠금과 포트 선점으로 중복 실행을 막는다. 파일에 남은 이전 PID가 있어도 잠금이 풀렸으면 `start`를 다시 실행한다. 건강 확인이 실패하면 `run/service.log`를 확인한다. WSL을 종료하거나 PC를 재부팅한 뒤에는 `start`를 실행한다. 평상시에는 기동 터미널에서 분리되며 Windows 자동 시작 설정이 필요 없다.
+건강 응답은 `status=ok`, `profile=local-research`, 현재 `port` 및 공개 `profile_id`를 담는다. `ik endpoint`의 JSON은 이 연결에 필요한 `port`, `profile_id`만 내보낸다. 새 프로필의 식별자는 `init`에서 생성하여 포트와 함께 `config/profile.json`에 기록한다. 기존 설정에 식별자가 없으면 `null`로 내보낸다. 내보낸 값을 Analyst 앱 로컬 데이터 디렉터리의 `investkitchen-endpoint.json`으로 설치한다. Windows 경로와 교체 예시는 Analyst의 `apps/desktop/LOCAL-INVESTKITCHEN.ko.md`에 있다.
+
+`ik stop`은 이 프로필의 작업자에 종료 신호를 보내고 잠금이 풀릴 때까지 기다린다. `ik restart`는 종료한 뒤 같은 설정과 상태로 기동한다. `ik status`는 실행 중이면 0, 종료 상태면 1, 이상이면 2를 반환한다. `start`는 프로필 잠금과 포트 선점으로 중복 실행을 막는다. 포트 또는 프로필 식별자가 실행 중인 작업자와 설정 파일에서 다르면 `status`, `start`, `restart`가 오류를 돌려준다. 설정을 원래대로 복원하거나 의도한 변경이라면 `stop` 후 대상 포트가 비어 있는지 확인하고 `start`를 실행한다. 파일에 남은 이전 PID가 있어도 잠금이 풀렸으면 `start`를 다시 실행한다. 건강 확인이 실패하면 `run/service.log`를 확인한다. WSL을 종료하거나 PC를 재부팅한 뒤에는 `start`를 실행한다. 평상시에는 기동 터미널에서 분리되며 Windows 자동 시작 설정이 필요 없다.
 
 <a id="desktop-contract"></a>
 
 ## ② 데스크톱 연결
 
-지원 URL은 **`http://127.0.0.1:8090`**이다. 로그인 페이지와 서버 검토 화면을 같은 서비스 Origin의 동일한 브라우저 또는 WebView 프로필에서 연다. 기존 앱 페이지가 다른 Origin이면 이 서비스에 웹 렌더러에서 직접 cross-origin 요청을 보내는 방식은 차단된다. 렌더러가 별도 Origin을 유지하는 앱은 네이티브 계층에서 로그인 WebView의 쿠키 저장소를 사용해 서비스 호출과 검토 화면을 같은 세션에 연결한다. 쿠키 문자열은 일반 앱 렌더러에 노출하지 않는다. 원격 NAS의 Bearer 토큰은 별도 계약이다.
+지원 URL은 **`http://127.0.0.1:<설정 포트>`**다. 예시 포트 28090에서는 `http://127.0.0.1:28090`이다. 로그인 페이지와 서버 검토 화면을 같은 서비스 Origin의 동일한 브라우저 또는 WebView 프로필에서 연다. 기존 앱 페이지가 다른 Origin이면 이 서비스에 웹 렌더러에서 직접 cross-origin 요청을 보내는 방식은 차단된다. 렌더러가 별도 Origin을 유지하는 앱은 네이티브 계층에서 로그인 WebView의 쿠키 저장소를 사용해 서비스 호출과 검토 화면을 같은 세션에 연결한다. 쿠키 문자열은 일반 앱 렌더러에 노출하지 않는다. 원격 NAS의 Bearer 토큰은 별도 계약이다.
 
 | 요청 | 계약 |
 |---|---|
@@ -48,7 +52,7 @@ wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/s
 | `GET /api/v1/analysis-methods` 또는 `/{method_id}` | 연구 범위의 분석법 목록과 판본을 조회한다. |
 | `POST /api/v1/analysis-methods/{method_id}/previews` | 기존 분석법 요청을 보내고 서버가 같은 범위의 멘토 원문과 대조한다. 응답의 `review_path`를 동일한 세션에 연다. |
 
-모든 변경 요청에는 정확히 `Origin: http://127.0.0.1:8090`이 필요하다. 로그인 쿠키 `investkitchen_local_session_8090`은 host-only, `HttpOnly`, `SameSite=Strict`, `Path=/`다. 이 루프백 HTTP 프로필에서는 Secure 플래그를 설정하지 않는다. 브라우저 프로필을 다른 로컬 웹 서비스와 공유할 때도 쿠키는 호스트 단위로 전송될 수 있으므로, 데스크톱에서는 전용 WebView 프로필을 사용한다. 쿠키·암호·CSRF를 URL, 앱 설정, 호출 로그에 남기지 않는다. `401`이면 다시 로그인한다. 만료·로그아웃·암호 재등록 후에는 새 세션에서 미리보기를 다시 만든다.
+모든 변경 요청에는 정확히 `Origin: http://127.0.0.1:<설정 포트>`가 필요하다. `Host` 역시 설정 포트를 포함한 루프백과 일치해야 한다. 로그인 쿠키 `investkitchen_local_session_<설정 포트>`는 host-only, `HttpOnly`, `SameSite=Strict`, `Path=/`다. 이 루프백 HTTP 프로필에서는 Secure 플래그를 설정하지 않는다. 브라우저 프로필을 다른 로컬 웹 서비스와 공유할 때도 쿠키는 호스트 단위로 전송될 수 있으므로, 데스크톱에서는 전용 WebView 프로필을 사용한다. 쿠키·암호·CSRF를 URL, 앱 설정, 호출 로그에 남기지 않는다. `401`이면 다시 로그인한다. 만료·로그아웃·암호 재등록 후에는 새 세션에서 미리보기를 다시 만든다.
 
 미리보기에는 만료 시각이 있으며 정상 유효 시간은 최대 5분이다. 브라우저의 승인 버튼이 `action=approve`, `csrf`, `content_hash`를 해당 검토 URL로 보낸다. 미리보기만 받은 상태에서는 자료가 저장되지 않는다. 사용자가 검토 화면에서 승인한 뒤 정확한 판본 번호로 다시 읽는다. 응답을 잃으면 재조회하고, 기준판 또는 내용 해시 충돌로 409가 오면 다시 미리본다. 읽기 권한이 부족하면 403, 다른 범위의 판·가설·계좌·검토 주소는 404다.
 
@@ -60,7 +64,7 @@ wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/s
 
 1. `ik stop` 후 백업한다. 사용이 승인된 기존 로컬 Portfolio의 일관된 오프라인 백업에서 `checkpoints.jsonl`과 같은 시점의 `write-journal.jsonl`을 각각 새 프로필의 `state/portfolio-checkpoints/`, `state/portfolio-journal/`에 복사한다. Linux 사용자 소유 `0700` 디렉터리와 `0600` 파일을 사용하고 경로에 심볼릭 링크를 두지 않는다. 이미 존재하는 저널은 덮어쓰지 않는다. 아직 첫 저장판이 없다면 승인된 로컬 개인 자료로 기존 `portfolio_authority_cli seed`를 사용한다. 로컬 프로필과 해당 자료의 권한을 확인한 운영자가 수행한다. [Portfolio 기준판 도구](../protocol/v1/deployment/portfolio_authority_cli.py)
 2. 중지 상태에서 대상 사용자의 기존 `permissions`에 `portfolio.read`를 추가한다. 직접 갱신을 허용하면 `portfolio.update`도 추가한다. 같은 grant에 `"portfolio_account_scope": [{"portfolio_id": "<등록 포트폴리오 ID>", "account_id": "<등록 계좌 ID>"}]`를 추가한다. 한 grant의 계좌 쌍마다 동일한 읽기·쓰기 권한이 적용된다. 기존 연구 범위, 암호 등록, 다른 사용자 권한을 보존한다. 계좌 권한이 바뀐 사용자는 다시 로그인한다.
-3. `ik start`와 `ik status`를 실행하고 Windows에서 8090 건강 확인을 한다. 앱에서 로컬 사용자로 로그인한 뒤 **계좌 갱신**을 열어 계좌 이름, 등록한 보유·현금 값과 행별 관측 시각을 대조한다. 적용 전 표에서 전후값과 누락·충돌·선택 제외를 확인한다. 사용자가 복사본에서 변경 한 묶음을 승인하고 새로 로그인한 뒤 값을 재조회한다.
+3. `ik start`와 `ik status`를 실행하고 Windows에서 28090 건강 응답과 `ik endpoint`를 대조한다. 앱에서 로컬 사용자로 로그인한 뒤 **계좌 갱신**을 열어 계좌 이름, 등록한 보유·현금 값과 행별 관측 시각을 대조한다. 적용 전 표에서 전후값과 누락·충돌·선택 제외를 확인한다. 사용자가 복사본에서 변경 한 묶음을 승인하고 새로 로그인한 뒤 값을 재조회한다.
 
 환경은 승인된 로컬 저장판과 수동 관측을 다룬다. 날짜만 입력한 자료는 날짜 정밀도를 유지한다. 시각을 입력하는 경우 앱은 KST로 해석한다. 같은 포트폴리오의 다른 저장판이 먼저 반영되면 새로 조회한 뒤 미리보기를 다시 만든다. 통신이 끊겨 적용 결과가 불명확하면 계좌를 먼저 다시 읽는다. 서비스 재시작은 미결 검토를 만료시키며 반영된 체크포인트를 보존한다. 승인 응답을 받은 경우 서버가 해당 체크포인트를 읽어 대조한 뒤 앱이 최신 상태를 한 번 더 조회한다. 프로필 백업·복구 시 계좌 저널 두 개도 같은 시점의 `state/` 백업으로 다룬다.
 
