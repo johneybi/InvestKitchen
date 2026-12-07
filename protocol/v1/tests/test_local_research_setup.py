@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import sys
 
 import httpx2 as httpx
@@ -65,6 +66,45 @@ def test_first_use_preserves_the_profile(tmp_path, monkeypatch):
     assert readiness(root, 1, "stopped")["editions"] == "unregistered"
     name = cli(root, "backup").stdout.strip()
     assert (root / "backups" / name / "config/profile.json").read_bytes() == original
+
+
+def test_desktop_start_requires_matching_prepared_profile(tmp_path):
+    root = tmp_path / "profile"
+    port = free_port()
+    init(root, port)
+    endpoint = json.loads(cli(root, "endpoint").stdout)
+    start = ["desktop-start", "--port", str(port), "--profile-id", endpoint["profile_id"]]
+    cli(root, *start, expected=3)
+    provision(root, OWNER)
+    cli(root, *start, expected=3)
+    cli(root, *start[:-1], "f" * 32, expected=6)
+    cli(root, "status", expected=1)
+
+    # Prepare and stop a valid data set. A WSL-only listener must survive a failed bind.
+    setup_source = tmp_path / "approved"
+    db = setup_source / "state" / "editions.sqlite"
+    db.parent.mkdir(parents=True)
+    MarketEditionStore(db).initialize()
+    seed_editions(setup_source)
+    seed_manual_accounts(setup_source)
+    (setup_source / "state" / local_research_setup.JOURNAL).touch()
+    selection = {"editions": str(db), "portfolio": {
+        "backup": str(setup_source / "state"), "subject": OWNER,
+        "accounts": SCOPE[:1], "update": True,
+    }}
+    cli(root, "attach", "--stdin", input=json.dumps(selection))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", port))
+        listener.listen()
+        cli(root, *start, expected=4)
+        assert listener.getsockname()[1] == port
+        cli(root, "status", expected=1)
+    try:
+        cli(root, *start)
+        cli(root, *start, expected=7)
+        assert readiness(root, 0, "ready")["service"] == "running"
+    finally:
+        cli(root, "stop")
 
 
 def test_attach_checks_scope_and_can_resume_without_overwriting(tmp_path, monkeypatch):

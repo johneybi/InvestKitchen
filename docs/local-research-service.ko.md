@@ -52,7 +52,13 @@ wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/s
 
 건강 응답은 `status=ok`, `profile=local-research`, 현재 `port` 및 공개 `profile_id`를 담는다. `ik endpoint`의 JSON은 이 연결에 필요한 `port`, `profile_id`만 내보낸다. 새 프로필의 식별자는 `init`에서 생성하여 포트와 함께 `config/profile.json`에 기록한다. 기존 설정에 식별자가 없으면 `null`로 내보낸다. 내보낸 값을 Analyst 앱 로컬 데이터 디렉터리의 `investkitchen-endpoint.json`으로 설치한다. Windows 경로와 교체 예시는 Analyst의 `apps/desktop/LOCAL-INVESTKITCHEN.ko.md`에 있다.
 
-`ik stop`은 이 프로필의 작업자에 종료 신호를 보내고 잠금이 풀릴 때까지 기다린다. `ik restart`는 종료한 뒤 같은 설정과 상태로 기동한다. `ik status`는 실행 중이면 0, 종료 상태면 1, 이상이면 2를 반환한다. `start`는 프로필 잠금과 포트 선점으로 중복 실행을 막는다. 포트 또는 프로필 식별자가 실행 중인 작업자와 설정 파일에서 다르면 `status`, `start`, `restart`가 오류를 돌려준다. 설정을 원래대로 복원하거나 의도한 변경이라면 `stop` 후 대상 포트가 비어 있는지 확인하고 `start`를 실행한다. 파일에 남은 이전 PID가 있어도 잠금이 풀렸으면 `start`를 다시 실행한다. 건강 확인이 실패하면 `run/service.log`를 확인한다. WSL을 종료하거나 PC를 재부팅한 뒤에는 `start`를 실행한다. 평상시에는 기동 터미널에서 분리되며 Windows 자동 시작 설정이 필요 없다.
+`ik stop`은 이 프로필의 작업자에 종료 신호를 보내고 잠금이 풀릴 때까지 기다린다. `ik restart`는 종료한 뒤 같은 설정과 상태로 기동한다. `ik status`는 실행 중이면 0, 종료 상태면 1, 이상이면 2를 반환한다. `start`는 프로필 잠금과 포트 선점으로 중복 실행을 막는다. 포트 또는 프로필 식별자가 실행 중인 작업자와 설정 파일에서 다르면 `status`, `start`, `restart`가 오류를 돌려준다. 설정을 원래대로 복원하거나 의도한 변경이라면 `stop` 후 대상 포트가 비어 있는지 확인하고 `start`를 실행한다. 파일에 남은 이전 PID가 있어도 잠금이 풀렸으면 `start`를 다시 실행한다. 건강 확인이 실패하면 `run/service.log`를 확인한다. WSL 또는 PC가 다시 시작된 뒤에는 기본 Ubuntu 프로필을 준비한 Windows Analyst를 열거나 WSL에서 `ik start`를 실행한다. 평상시에는 기동 터미널에서 분리된다.
+
+### Windows 시작과 재시도
+
+처음 한 번은 승인 범위와 저장판·T24 자료를 입력하고 `ik password`로 암호를 등록한다. `ik start`로 Windows 루프백 건강 응답을 확인하고 `ik endpoint`의 포트와 공개 프로필 식별자를 Windows 앱 설정에 설치한다. 이후 앱이 열릴 때 일치하는 건강 응답은 재사용한다. 서비스가 중지돼 있으면 같은 식별자의 기본 Ubuntu 프로필을 검증하고 기동한다. 다른 WSL 루트를 사용하면 해당 루트를 수동으로 시작한다.
+
+Analyst가 호출하는 `desktop-start --port <포트> --profile-id <공개 식별자>`는 기존 제어 잠금을 확보한 뒤 프로필, 로그인 등록, 승인 저장판과 계좌 범위가 준비됐는지 검사한다. 종료 코드 0은 시작 완료, 2는 오류, 3은 초기화 미완료, 4는 WSL의 포트 점유, 5는 기동 시간 초과, 6은 프로필 불일치, 7은 기존 서비스 또는 동시 프로필 작업이다. `readiness`의 기존 오류 코드 2는 잠금 경합이면 `reason=busy`를 함께 반환한다. 7 또는 잠금 경합 시 앱은 건강 응답을 다시 확인한다. 사용자는 앱의 **연결 다시 확인**으로 재시도할 수 있다. 앱을 닫고 `ik stop`을 실행하면 해당 프로필만 중지한다. 자료 연결 도중 중단됐으면 서비스가 중지된 채로 `ik attach --resume`을 실행한다.
 
 <a id="desktop-contract"></a>
 

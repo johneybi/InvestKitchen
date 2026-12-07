@@ -82,7 +82,7 @@ def data_scopes(path, *, research):
         return scopes
 
 
-def readiness(profile, endpoint, grants, *, running):
+def readiness_details(profile, endpoint, grants, *, running):
     require_complete(profile)
     registered = has_password(profile.research, grants)
     market_scopes = {row.market_edition_scope_id for row in grants.values()} - {None}
@@ -93,16 +93,20 @@ def readiness(profile, endpoint, grants, *, running):
     portfolio = bool(pairs) and (profile.state / CHECKPOINT).is_file()
     if portfolio:
         check_portfolio(profile.state, pairs)
-    details = dict(service="running" if running else "stopped", profile="configured", port=endpoint["port"],
-                   login="registered" if registered else "unregistered",
-                   editions="registered" if editions else "unregistered",
-                   research="registered" if research else "unregistered",
-                   portfolio="registered" if portfolio else "unregistered")
-    if not registered:
+    return dict(service="running" if running else "stopped", profile="configured", port=endpoint["port"],
+                login="registered" if registered else "unregistered",
+                editions="registered" if editions else "unregistered",
+                research="registered" if research else "unregistered",
+                portfolio="registered" if portfolio else "unregistered")
+
+
+def readiness(profile, endpoint, grants, *, running):
+    details = readiness_details(profile, endpoint, grants, running=running)
+    if details["login"] != "registered":
         return result("user_input_required", 3, **details)
     if not running:
         return result("stopped", 1, **details)
-    if not (editions and portfolio):
+    if any(details[key] != "registered" for key in ("editions", "portfolio")):
         return result("user_input_required", 3, **details)
     return result("ready", 0, **details)
 

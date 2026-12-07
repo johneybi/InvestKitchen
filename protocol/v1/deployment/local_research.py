@@ -30,6 +30,18 @@ class ServiceError(Exception):
     pass
 
 
+class PortInUse(ServiceError):
+    pass
+
+
+class StartupTimedOut(ServiceError):
+    pass
+
+
+class EndpointChanged(ServiceError):
+    pass
+
+
 class Profile:
     def __init__(self, path):
         if path.is_symlink():
@@ -226,12 +238,14 @@ def ready(endpoint, *, legacy_running=False):
 
 def check_running_endpoint(record, endpoint):
     if any(record.get(key) != value for key, value in endpoint.items()):
-        raise ServiceError("Running service differs from config/profile.json. Check the config before restarting.")
+        raise EndpointChanged("Running service differs from config/profile.json. Check the config before restarting.")
 
 
-def start(profile):
+def start(profile, *, expected=None):
     setup.require_complete(profile)
     endpoint, grants = profile.settings()
+    if expected is not None and endpoint != expected:
+        raise EndpointChanged("Configured endpoint changed before startup.")
     record = profile.running()
     if record is not None:
         check_running_endpoint(record, endpoint)
@@ -247,7 +261,7 @@ def start(profile):
             listener.bind(("127.0.0.1", port))
             listener.listen(128)
         except OSError:
-            raise ServiceError(f"Could not reserve {url(port)}. Check the configured port for another listener.") from None
+            raise PortInUse(f"Could not reserve {url(port)}. Check the configured port for another listener.") from None
         with (profile.control / "service.log").open("ab") as log:
             process = subprocess.Popen(
                 [sys.executable, "-m", MODULE, "--root", str(profile.root), "_serve",
@@ -264,6 +278,8 @@ def start(profile):
                     print(f"Running {url(port)}")
                     return
                 time.sleep(0.1)
+            if process.poll() is None:
+                raise StartupTimedOut("Service startup timed out. See run/service.log.")
             raise ServiceError("Service failed its startup check. See run/service.log.")
         except BaseException:
             if process.poll() is None:
@@ -274,6 +290,29 @@ def start(profile):
                     process.kill()
                     process.wait()
             raise
+
+
+def desktop_start(profile, port, profile_id):
+    endpoint, grants = profile.settings()
+    if endpoint != {"port": port, "profile_id": profile_id}:
+        return 6
+    record = profile.running()
+    if record is not None:
+        if any(record.get(key) != value for key, value in endpoint.items()):
+            return 6
+        return 7
+    details = setup.readiness_details(profile, endpoint, grants, running=False)
+    if any(details[key] != "registered" for key in ("login", "editions", "portfolio")):
+        return 3
+    try:
+        start(profile, expected=endpoint)
+    except PortInUse:
+        return 4
+    except StartupTimedOut:
+        return 5
+    except EndpointChanged:
+        return 6
+    return 0
 
 
 def stop(profile):
@@ -368,6 +407,9 @@ def main(argv=None):
     commands.add_parser("readiness", help="Report onboarding and service status without private identifiers")
     for command in ("endpoint", "start", "status", "stop", "restart", "revoke-sessions"):
         commands.add_parser(command)
+    desktop = commands.add_parser("desktop-start", help="Start only the prepared profile expected by Analyst")
+    desktop.add_argument("--port", type=int, required=True)
+    desktop.add_argument("--profile-id", required=True)
     worker = commands.add_parser("_serve")
     worker.add_argument("socket_fd", type=int)
     worker.add_argument("lock_fd", type=int)
@@ -395,10 +437,16 @@ def main(argv=None):
             import fcntl
 
             try:
-                mode = fcntl.LOCK_SH | fcntl.LOCK_NB if args.command == "readiness" else fcntl.LOCK_EX
+                mode = fcntl.LOCK_EX
+                if args.command == "readiness":
+                    mode = fcntl.LOCK_SH | fcntl.LOCK_NB
+                elif args.command == "desktop-start":
+                    mode |= fcntl.LOCK_NB
                 fcntl.flock(controller, mode)
             except BlockingIOError:
-                raise ServiceError("Another local profile command is in progress. Retry readiness.") from None
+                if args.command == "desktop-start":
+                    return 7
+                return setup.result("error", 2, reason="busy")
             if args.command not in {"readiness", "attach", "stop"}:
                 setup.require_complete(profile)
             if args.command == "init":
@@ -429,6 +477,13 @@ def main(argv=None):
                 print(json.dumps(endpoint))
             elif args.command == "start":
                 start(profile)
+            elif args.command == "desktop-start":
+                validate_port(args.port)
+                if not re.fullmatch(r"[0-9a-f]{32}", args.profile_id):
+                    raise ServiceError("Invalid desktop profile identifier.")
+                if not profile.config.is_file():
+                    return 3
+                return desktop_start(profile, args.port, args.profile_id)
             elif args.command == "stop":
                 stop(profile)
             elif args.command == "restart":
