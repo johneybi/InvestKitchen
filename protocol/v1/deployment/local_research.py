@@ -26,7 +26,7 @@ DEFAULT_PORT = 8090
 FIXTURE_PORTS = {8091, 18090}
 
 
-class ServiceError(Exception):
+class ServiceError(RuntimeError):
     pass
 
 
@@ -73,7 +73,8 @@ class Profile:
 
     def settings(self):
         config = json.loads(self.config.read_text(encoding="utf-8"))
-        if not isinstance(config, dict) or set(config) - {"port", "grants", "profile_id"}:
+        if (not isinstance(config, dict) or set(config) - {"port", "grants", "profile_id", "materials_optional"}
+                or type(config.get("materials_optional", False)) is not bool):
             raise ValueError("Invalid profile config")
         port = config["port"]
         validate_port(port)
@@ -81,6 +82,9 @@ class Profile:
         if "profile_id" in config and (not isinstance(profile_id, str) or not re.fullmatch(r"[0-9a-f]{32}", profile_id)):
             raise ServiceError("Invalid profile identifier in config/profile.json.")
         return {"port": port, "profile_id": profile_id}, read_grants(config["grants"])
+
+    def materials_optional(self):
+        return json.loads(self.config.read_text(encoding="utf-8")).get("materials_optional", False)
 
     def prepare_knowledge(self, scope):
         path = self.knowledge / scope
@@ -146,10 +150,15 @@ class Profile:
             password = setup.local_input("Passphrase: ")
             if password != setup.local_input("Repeat passphrase: "):
                 raise ServiceError("Passphrases did not match.")
+        self.register_password(subject, password, grants)
+        print("Passphrase registered. Previous sessions for this subject were revoked.")
+
+    def register_password(self, subject, password, grants):
+        if subject not in grants or not 16 <= len(password) <= 512 or not password.strip():
+            raise ValueError("A registered subject and a passphrase of 16–512 characters are required.")
         sessions = LocalResearchSessions(self.research, grants)
         sessions.initialize()
         sessions.set_password(subject, password)
-        print("Passphrase registered. Previous sessions for this subject were revoked.")
 
     def revoke_sessions(self):
         self.require_stopped()
@@ -302,7 +311,7 @@ def desktop_start(profile, port, profile_id):
             return 6
         return 7
     details = setup.readiness_details(profile, endpoint, grants, running=False)
-    if any(details[key] != "registered" for key in ("login", "editions", "portfolio")):
+    if details["login"] != "registered" or setup.missing_materials(details):
         return 3
     try:
         start(profile, expected=endpoint)
@@ -410,6 +419,8 @@ def main(argv=None):
     desktop = commands.add_parser("desktop-start", help="Start only the prepared profile expected by Analyst")
     desktop.add_argument("--port", type=int, required=True)
     desktop.add_argument("--profile-id", required=True)
+    wizard = commands.add_parser("desktop-setup", help="Run one local onboarding operation over a private JSON pipe")
+    wizard.add_argument("action", choices=("status", "inspect", "preview", "apply", "resume", "password"))
     worker = commands.add_parser("_serve")
     worker.add_argument("socket_fd", type=int)
     worker.add_argument("lock_fd", type=int)
@@ -419,6 +430,10 @@ def main(argv=None):
     os.umask(0o077)
     try:
         profile = Profile(args.root)
+        if args.command == "desktop-setup":
+            from protocol.v1.deployment.local_research_desktop import run
+
+            return run(profile, args.action)
         if args.command == "readiness" and not profile.root.exists():
             return setup.unconfigured()
         profile.prepare(initialize=args.command in {"init", "setup", "prepare"})

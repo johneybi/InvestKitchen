@@ -97,7 +97,13 @@ def readiness_details(profile, endpoint, grants, *, running):
                 login="registered" if registered else "unregistered",
                 editions="registered" if editions else "unregistered",
                 research="registered" if research else "unregistered",
-                portfolio="registered" if portfolio else "unregistered")
+                portfolio="registered" if portfolio else "unregistered",
+                materials_required=not profile.materials_optional())
+
+
+def missing_materials(details):
+    return details["materials_required"] and any(
+        details[key] != "registered" for key in ("editions", "portfolio"))
 
 
 def readiness(profile, endpoint, grants, *, running):
@@ -106,7 +112,7 @@ def readiness(profile, endpoint, grants, *, running):
         return result("user_input_required", 3, **details)
     if not running:
         return result("stopped", 1, **details)
-    if any(details[key] != "registered" for key in ("editions", "portfolio")):
+    if missing_materials(details):
         return result("user_input_required", 3, **details)
     return result("ready", 0, **details)
 
@@ -182,7 +188,7 @@ def selected_path(value):
     return path
 
 
-def checked_database(source, destination, scopes, *, research):
+def copy_database(source, destination):
     source_file(source)
     if any(source.with_name(source.name + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
         raise SetupError("Select a standalone SQLite backup without sidecar files.")
@@ -192,16 +198,25 @@ def checked_database(source, destination, scopes, *, research):
             raise SetupError("The selected SQLite backup failed its integrity check.")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise SetupError("The selected SQLite backup has inconsistent references.")
-        if research:
+
+
+def admit_database(destination, scopes, *, research):
+    present = data_scopes(destination, research=research)
+    if not present or not present <= scopes:
+        raise SetupError("Approved data must match the scope IDs already configured for this profile.")
+    if research:
+        with closing(sqlite3.connect(destination)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")
             if "local_research_credentials" in table_names(db):
                 db.execute("DELETE FROM local_research_credentials")
             db.execute("DELETE FROM thesis_sessions")
             db.commit()
             db.execute("VACUUM")
-    present = data_scopes(destination, research=research)
-    if not present or not present <= scopes:
-        raise SetupError("Approved data must match the scope IDs already configured for this profile.")
+
+
+def checked_database(source, destination, scopes, *, research):
+    copy_database(source, destination)
+    admit_database(destination, scopes, research=research)
 
 
 def account_pairs(grants):
@@ -209,7 +224,7 @@ def account_pairs(grants):
             for grant in grants.values() for scope in grant.portfolio_account_scope}
 
 
-def check_portfolio(state, pairs):
+def portfolio_projections(state, portfolio_ids=None):
     from protocol.v1.runtime.native_write_store import NativeWriteStore
     from protocol.v1.runtime.portfolio_checkpoint import (
         PortfolioCheckpointStore, project_from_latest_checkpoint, validate_checkpoint_journal_rows,
@@ -224,10 +239,18 @@ def check_portfolio(state, pairs):
         for path in (state / relative, store.lock_path):
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise SetupError("Portfolio journals and locks must be regular files.")
-    validate_checkpoint_journal_rows(checkpoints.read_all(), writes.read_journal())
-    for portfolio_id in {portfolio_id for portfolio_id, _ in pairs}:
+    rows = checkpoints.read_all()
+    validate_checkpoint_journal_rows(rows, writes.read_journal())
+    if portfolio_ids is None:
+        portfolio_ids = {row["portfolio_id"] for row in rows}
+    for portfolio_id in sorted(portfolio_ids):
         projection = project_from_latest_checkpoint(checkpoints, writes, portfolio_id=portfolio_id)
-        accounts = {row["account_id"] for row in projection["materialization"]["portfolio"]["accounts"]}
+        yield portfolio_id, projection["materialization"]["portfolio"]["accounts"]
+
+
+def check_portfolio(state, pairs):
+    for portfolio_id, rows in portfolio_projections(state, {target for target, _ in pairs}):
+        accounts = {row["account_id"] for row in rows}
         if any(account_id not in accounts for target, account_id in pairs if target == portfolio_id):
             raise SetupError("A selected account is missing from the approved Portfolio backup.")
 
@@ -250,11 +273,11 @@ def with_portfolio_grant(config, choice):
     return selected_path(choice["backup"])
 
 
-def finish_attachment(profile, stage):
+def finish_attachment(profile, stage, *, quiet=False):
     private_directory(stage)
     before = source_file(stage / "before.json").read_bytes()
     after = source_file(stage / "after.json")
-    current = profile.config.read_bytes()
+    current = profile.config.read_bytes() if profile.config.exists() else b""
     if current not in (before, after.read_bytes()):
         raise SetupError("Profile grants changed during attachment. Restore the prior config before resuming.")
     files = []
@@ -285,7 +308,8 @@ def finish_attachment(profile, stage):
     stage.rename(done)
     sync_dir(profile.root)
     shutil.rmtree(done)
-    print("Selected approved backups attached.")
+    if not quiet:
+        print("Selected approved backups attached.")
 
 
 def attach(profile, args):
@@ -318,22 +342,33 @@ def attach(profile, args):
             if kind in data:
                 scopes = {getattr(grant, attr) for grant in grants.values()} - {None}
                 checked_database(selected_path(data[kind]), working / path.name, scopes, research=kind == "research")
-        for relative in DATA_FILES:
-            target = profile.state / relative
-            if (working / relative).is_file() and (target.exists() or target.is_symlink()):
-                raise SetupError("An existing destination was preserved. Attachments never overwrite data.")
-        write_file(working / "before.json", original)
-        write_file(working / "after.json", json.dumps(config, ensure_ascii=False, indent=2).encode() + b"\n"
-                   if "portfolio" in data else original)
-        for directory in working.iterdir():
-            if directory.is_dir():
-                sync_dir(directory)
-        sync_dir(working)
-        backup_name = backup(profile)
-        print(f"Pre-change backup: {backup_name}")
-        working.rename(stage)
-        sync_dir(profile.root)
+        after = config_bytes(config) if "portfolio" in data else original
+        print(f"Pre-change backup: {stage_attachment(profile, working, original, after)}")
     finally:
         if working.exists():
             shutil.rmtree(working)
     finish_attachment(profile, stage)
+
+
+def config_bytes(config):
+    return json.dumps(config, ensure_ascii=False, indent=2).encode() + b"\n"
+
+
+def conflicting_destination(profile, *paths):
+    return any((profile.state / path).exists() or (profile.state / path).is_symlink() for path in paths)
+
+
+def stage_attachment(profile, working, before, after):
+    changes = [path for path in DATA_FILES if (working / path).is_file()]
+    if conflicting_destination(profile, *changes):
+        raise SetupError("An existing destination was preserved. Attachments never overwrite data.")
+    write_file(working / "before.json", before)
+    write_file(working / "after.json", after)
+    for directory in working.iterdir():
+        if directory.is_dir():
+            sync_dir(directory)
+    sync_dir(working)
+    backup_name = backup(profile)
+    working.rename(pending(profile))
+    sync_dir(profile.root)
+    return backup_name

@@ -18,7 +18,7 @@ ik readiness
 
 Ubuntu에서 `ensurepip`가 제공되지 않으면 해당 Python 버전의 Ubuntu venv 패키지를 설치한다. 시스템 패키지를 바꿀 수 없는 환경에서는 Ubuntu의 `python3-pip-whl` 패키지를 `apt-get download`로 사설 임시 디렉터리에 받고 `dpkg-deb -x`로 푼다. `python3 -m venv --without-pip`로 전용 환경을 만든 뒤, 압축을 푼 `pip-*.whl` 파일의 절대 경로를 `PYTHONPATH`에 한 번만 지정해 그 환경의 `python -m pip install --no-index <같은 wheel>`로 pip을 설치한다. 이후 전용 환경에서 위 프로젝트 패키지를 설치하고 `python -m pip check`를 실행한다. 전용 환경의 패키지 설치가 중단되면 같은 환경에서 pip 설치를 다시 실행한다.
 
-`prepare`는 사용자 소유의 사설 디렉터리를 만든다. 기존 설정은 그대로 사용한다. 새 프로필에는 승인 자료에 이미 쓰인 **연구·시장판 범위 ID**를 확인한 뒤 직접 입력한다. 연결할 자료가 확정되지 않았다면 `prepare` 상태에서 대기한다. 아래 명령은 사용자가 로컬 WSL 터미널에서 실행한다.
+`prepare`는 사용자 소유의 사설 디렉터리를 만든다. 기존 설정은 그대로 사용한다. Windows에서 기본 Ubuntu 프로필을 설정할 때는 Analyst 저장소의 `apps/desktop/LOCAL-INVESTKITCHEN.ko.md`을 연다. 별도 프로필을 수동으로 관리할 때는 승인 자료의 **연구·시장판 범위 ID**를 확인한 뒤 아래 명령을 로컬 WSL 터미널에서 실행한다.
 
 ```bash
 ik setup --port 28090
@@ -34,12 +34,12 @@ ik readiness
 
 | 종료 코드 | `readiness` 상태 | 의미 |
 |---|---|---|
-| 0 | `ready` | 프로필과 로컬 로그인, 승인 시장판과 T24 범위가 준비됐고 실행 중이다. |
+| 0 | `ready` | 프로필과 로컬 로그인, 해당 프로필이 요구하는 자료가 준비됐고 실행 중이다. |
 | 1 | `stopped` | 로그인은 등록됐고 서비스는 중지 중이다. 자료 등록 여부는 개별 필드에서 확인한다. |
 | 2 | `error` | 설정, 상태, 응답에 오류가 있거나 자료 연결을 재개해야 한다. |
-| 3 | `user_input_required` | 프로필 또는 암호가 아직 없거나, 실행 중인 서비스에 승인 시장판 또는 T24 연결이 필요하다. |
+| 3 | `user_input_required` | 프로필 또는 암호가 아직 없거나, 실행 중인 기존 프로필에 필수 자료 연결이 남았다. |
 
-`service`는 `running` 또는 `stopped`다. `login`, `editions`, `research`, `portfolio`는 각각 등록 여부를 반환한다. `research`는 승인 가설·분석법 자료가 이미 있는지 나타낸다. 신규 가설은 로그인 후 승인 흐름에서 저장할 수 있다.
+`service`는 `running` 또는 `stopped`다. `login`, `editions`, `research`, `portfolio`는 각각 등록 여부를 반환한다. `research`는 승인 가설·분석법 자료가 이미 있는지 나타낸다. `materials_required`는 기존 자동 기동의 자료 요건을 적용할지 나타낸다. 마법사에서 만든 새 프로필은 선택한 승인 자료만 연결하며 빈 저장소에서도 신규 가설을 작성할 수 있다.
 
 8090이 이미 사용 중이라면 예를 들어 **28090**을 설정할 수 있다. 필요한 포트가 Windows와 WSL에서 모두 비어 있는지 시작 전에 확인한다. 8090이 비어 있고 기존 설정으로 정상 동작하는 환경에서는 8090 기본값과 기존 `config/profile.json`을 그대로 사용할 수 있다. 유효한 포트는 1024~65535이며 합성 전용 8091과 18090을 제외한다.
 
@@ -56,9 +56,11 @@ wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/s
 
 ### Windows 시작과 재시도
 
-처음 한 번은 승인 범위와 저장판·T24 자료를 입력하고 `ik password`로 암호를 등록한다. `ik start`로 Windows 루프백 건강 응답을 확인하고 `ik endpoint`의 포트와 공개 프로필 식별자를 Windows 앱 설정에 설치한다. 이후 앱이 열릴 때 일치하는 건강 응답은 재사용한다. 서비스가 중지돼 있으면 같은 식별자의 기본 Ubuntu 프로필을 검증하고 기동한다. 다른 WSL 루트를 사용하면 해당 루트를 수동으로 시작한다.
+기본 Ubuntu 프로필은 Analyst 마법사에서 로컬 사용자, 승인된 자료 범위, 계좌 읽기 및 선택한 수동 갱신 권한, 암호를 등록할 수 있다. 마법사가 Windows 루프백 응답을 확인하고 공개 연결 정보를 저장한다. 이후 앱이 열릴 때 일치하는 건강 응답은 재사용한다. 서비스가 중지돼 있으면 같은 식별자의 기본 Ubuntu 프로필을 검증하고 기동한다. 다른 WSL 루트를 사용하면 해당 루트를 수동으로 시작하고 `ik endpoint`의 공개 연결 정보를 사용한다.
 
-Analyst가 호출하는 `desktop-start --port <포트> --profile-id <공개 식별자>`는 기존 제어 잠금을 확보한 뒤 프로필, 로그인 등록, 승인 저장판과 계좌 범위가 준비됐는지 검사한다. 종료 코드 0은 시작 완료, 2는 오류, 3은 초기화 미완료, 4는 WSL의 포트 점유, 5는 기동 시간 초과, 6은 프로필 불일치, 7은 기존 서비스 또는 동시 프로필 작업이다. `readiness`의 기존 오류 코드 2는 잠금 경합이면 `reason=busy`를 함께 반환한다. 7 또는 잠금 경합 시 앱은 건강 응답을 다시 확인한다. 사용자는 앱의 **연결 다시 확인**으로 재시도할 수 있다. 앱을 닫고 `ik stop`을 실행하면 해당 프로필만 중지한다. 자료 연결 도중 중단됐으면 서비스가 중지된 채로 `ik attach --resume`을 실행한다.
+`desktop-setup`은 로그인 전 앱에서만 호출하는 사설 프로세스 인터페이스다. 입력은 한 건의 JSON을 담은 stdin이며 HTTP에는 설정 경로가 없다. `status`는 기본 프로필과 등록 진행 상태를 읽는다. `inspect`는 사용자가 선택한 승인 백업 복사본에서 범위 또는 계좌만 읽는다. `preview`와 `apply`는 동일한 자료 유효성 검사와 검토 식별자를 사용한다. 적용 시 사전 백업을 만든 뒤 기존 자료 연결 절차에 따라 발행하고, 중단 시 `resume`으로 이어서 처리한다. `password`는 두 숨김 입력이 동일하고 정책에 맞을 때만 등록하며 기존 검증값을 보존한다. 사용자 이름·암호와 선택한 경로는 명령행 인수에 포함되지 않는다. 서비스 진단용 `readiness`는 개인 식별자 없이 유지된다.
+
+Analyst가 호출하는 `desktop-start --port <포트> --profile-id <공개 식별자>`는 기존 제어 잠금을 확보한 뒤 프로필, 로그인 등록과 해당 프로필의 자료 요건을 검사한다. 종료 코드 0은 시작 완료, 2는 오류, 3은 초기화 미완료, 4는 WSL의 포트 점유, 5는 기동 시간 초과, 6은 프로필 불일치, 7은 기존 서비스 또는 동시 프로필 작업이다. `readiness`의 기존 오류 코드 2는 잠금 경합이면 `reason=busy`를 함께 반환한다. 7 또는 잠금 경합 시 앱은 건강 응답을 다시 확인한다. 사용자는 앱의 **연결 다시 확인**으로 재시도할 수 있다. 앱을 닫고 `ik stop`을 실행하면 해당 프로필만 중지한다. 자료 연결 도중 중단됐으면 서비스가 중지된 채로 마법사에서 재개하거나 `ik attach --resume`을 실행한다.
 
 <a id="desktop-contract"></a>
 
@@ -143,7 +145,7 @@ export INVEST_TEST_ANALYST_SCRIPTS=/path/to/invest-analyst/skills/draft-hachangw
 export T09_ANALYST_ROOT=/path/to/invest-analyst
 test -f "$INVEST_TEST_ANALYST_SCRIPTS/run_trading_materials.py"
 py="$HOME/.local/share/investkitchen-venv/bin/python"
-"$py" -m pytest -q protocol/v1/tests/test_local_research_setup.py \
+"$py" -m pytest -q protocol/v1/tests/test_local_research_desktop.py protocol/v1/tests/test_local_research_setup.py \
   protocol/v1/tests/test_local_research_service.py protocol/v1/tests/test_local_portfolio_http.py \
   protocol/v1/tests/test_t29_market_edition_http.py protocol/v1/tests/test_t31_research_thesis_http.py \
   protocol/v1/tests/test_t31_mcp.py protocol/v1/tests/test_mentor_history.py \
