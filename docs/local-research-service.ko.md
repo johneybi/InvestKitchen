@@ -4,20 +4,42 @@
 
 Ubuntu WSL2에서 IPv4 루프백만 사용한다. Windows와 WSL에서 같은 주소를 사용하며 `localhost`, LAN 주소, 개발 화면 Origin은 차단한다. `18090`과 `8091`은 각 합성 화면 시험 전용이다. 이 프로필은 Linux 사용자 디렉터리의 쓰기 가능한 SQLite와 제품의 연구 HTTP 핸들러를 사용한다. 운영 HTTP MCP는 기존 HTTPS·OAuth 및 Secure 쿠키를 계속 사용한다. [운영 HTTP MCP](gemini-client-usage.ko.md)
 
-PowerShell의 기존 터미널에서 `wsl.exe -d Ubuntu --cd /path/to/InvestKitchen`로 들어간 다음 다음 명령을 실행한다. Python 3.11 이상, `venv`와 Linux `pidfd`가 필요하다. `owner`는 로컬 로그인 이름 예시다. 기존 자료를 연결할 경우 초기화 전에 **원본이 이미 사용한 연구·시장판 범위 ID**를 확인한다.
+PowerShell의 기존 터미널에서 `wsl.exe -d Ubuntu --cd /path/to/InvestKitchen`로 들어간다. Python 3.11 이상, `venv`와 Linux `pidfd`가 필요하다. 새 환경은 다음과 같이 설치한다. 기존 전용 환경에 같은 패키지가 설치되어 있으면 `pip check`부터 확인한다.
 
 ```bash
 cd /path/to/InvestKitchen
+umask 077
 python3 -m venv "$HOME/.local/share/investkitchen-venv"
 "$HOME/.local/share/investkitchen-venv/bin/python" -m pip install -e '.[dev]'
 ik() { "$HOME/.local/share/investkitchen-venv/bin/python" -m protocol.v1.deployment.local_research "$@"; }
-ik init --port 28090 --subject owner --research-scope my-research --market-scope my-editions
-ik password owner
-ik start
-ik status
+ik prepare
+ik readiness
 ```
 
-`password`는 프롬프트에서 16~512자의 암호를 두 번 받는다. 자동 시험에는 암호를 출력하거나 인수에 넣지 않고 비공개 stdin으로 전달하는 `--password-stdin`을 사용한다. 암호는 scrypt 검증값으로 보관한다. 최초 기동 시 두 SQLite 저장소와 분석법 테이블을 준비한다. 초기화 재호출은 기존 설정을 보존하고 실패한다.
+Ubuntu에서 `ensurepip`가 제공되지 않으면 해당 Python 버전의 Ubuntu venv 패키지를 설치한다. 시스템 패키지를 바꿀 수 없는 환경에서는 Ubuntu의 `python3-pip-whl` 패키지를 `apt-get download`로 사설 임시 디렉터리에 받고 `dpkg-deb -x`로 푼다. `python3 -m venv --without-pip`로 전용 환경을 만든 뒤, 압축을 푼 `pip-*.whl` 파일의 절대 경로를 `PYTHONPATH`에 한 번만 지정해 그 환경의 `python -m pip install --no-index <같은 wheel>`로 pip을 설치한다. 이후 전용 환경에서 위 프로젝트 패키지를 설치하고 `python -m pip check`를 실행한다. 전용 환경의 패키지 설치가 중단되면 같은 환경에서 pip 설치를 다시 실행한다.
+
+`prepare`는 사용자 소유의 사설 디렉터리를 만든다. 기존 설정은 그대로 사용한다. 새 프로필에는 승인 자료에 이미 쓰인 **연구·시장판 범위 ID**를 확인한 뒤 직접 입력한다. 연결할 자료가 확정되지 않았다면 `prepare` 상태에서 대기한다. 아래 명령은 사용자가 로컬 WSL 터미널에서 실행한다.
+
+```bash
+ik setup --port 28090
+# 승인된 SQLite 저장판을 연결할 경우 처음 password/start 전에 아래 자료 등록 절차를 수행한다.
+ik password
+ik start
+ik readiness
+```
+
+`setup`은 로그인 이름과 범위 ID를 숨김 입력으로 받으며 기존 프로필에 재실행하면 해당 설정을 보존한다. `password`는 사용자 이름과 16~512자의 암호를 두 번 숨김 입력으로 받는다. 사용자 이름을 프롬프트에서 입력하면 이미 등록한 암호를 보존하며, 의도적으로 교체할 때는 `ik password --replace`를 사용한다. 자동 시험에는 암호를 출력하거나 인수에 넣지 않고 비공개 stdin으로 전달하는 `--password-stdin`을 사용한다. 암호는 scrypt 검증값으로 보관한다. 최초 기동 시 두 SQLite 저장소와 분석법 테이블을 준비한다. 기존 스크립트의 `init`은 설정이 이미 있으면 실패한다.
+
+`readiness`는 사용자·자료 식별자가 없는 JSON을 출력한다. `status`는 기존 서비스 기동 확인 계약을 유지한다.
+
+| 종료 코드 | `readiness` 상태 | 의미 |
+|---|---|---|
+| 0 | `ready` | 프로필과 로컬 로그인, 승인 시장판과 T24 범위가 준비됐고 실행 중이다. |
+| 1 | `stopped` | 로그인은 등록됐고 서비스는 중지 중이다. 자료 등록 여부는 개별 필드에서 확인한다. |
+| 2 | `error` | 설정, 상태, 응답에 오류가 있거나 자료 연결을 재개해야 한다. |
+| 3 | `user_input_required` | 프로필 또는 암호가 아직 없거나, 실행 중인 서비스에 승인 시장판 또는 T24 연결이 필요하다. |
+
+`service`는 `running` 또는 `stopped`다. `login`, `editions`, `research`, `portfolio`는 각각 등록 여부를 반환한다. `research`는 승인 가설·분석법 자료가 이미 있는지 나타낸다. 신규 가설은 로그인 후 승인 흐름에서 저장할 수 있다.
 
 8090이 이미 사용 중이라면 예를 들어 **28090**을 설정할 수 있다. 필요한 포트가 Windows와 WSL에서 모두 비어 있는지 시작 전에 확인한다. 8090이 비어 있고 기존 설정으로 정상 동작하는 환경에서는 8090 기본값과 기존 `config/profile.json`을 그대로 사용할 수 있다. 유효한 포트는 1024~65535이며 합성 전용 8091과 18090을 제외한다.
 
@@ -62,8 +84,8 @@ wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/s
 
 ## ③ 수동 계좌 갱신 준비
 
-1. `ik stop` 후 백업한다. 사용이 승인된 기존 로컬 Portfolio의 일관된 오프라인 백업에서 `checkpoints.jsonl`과 같은 시점의 `write-journal.jsonl`을 각각 새 프로필의 `state/portfolio-checkpoints/`, `state/portfolio-journal/`에 복사한다. Linux 사용자 소유 `0700` 디렉터리와 `0600` 파일을 사용하고 경로에 심볼릭 링크를 두지 않는다. 이미 존재하는 저널은 덮어쓰지 않는다. 아직 첫 저장판이 없다면 승인된 로컬 개인 자료로 기존 `portfolio_authority_cli seed`를 사용한다. 로컬 프로필과 해당 자료의 권한을 확인한 운영자가 수행한다. [Portfolio 기준판 도구](../protocol/v1/deployment/portfolio_authority_cli.py)
-2. 중지 상태에서 대상 사용자의 기존 `permissions`에 `portfolio.read`를 추가한다. 직접 갱신을 허용하면 `portfolio.update`도 추가한다. 같은 grant에 `"portfolio_account_scope": [{"portfolio_id": "<등록 포트폴리오 ID>", "account_id": "<등록 계좌 ID>"}]`를 추가한다. 한 grant의 계좌 쌍마다 동일한 읽기·쓰기 권한이 적용된다. 기존 연구 범위, 암호 등록, 다른 사용자 권한을 보존한다. 계좌 권한이 바뀐 사용자는 다시 로그인한다.
+1. `ik stop` 후 승인된 오프라인 Portfolio 백업과 실제로 사용할 계좌 쌍을 확인한다. 아래 `ik attach`에 같은 시점의 체크포인트와 쓰기 저널을 지정한다. 첫 저장판이 필요한 경우 권한을 확인한 운영자가 승인된 로컬 자료로 기존 `portfolio_authority_cli seed`를 사용한다. [Portfolio 기준판 도구](../protocol/v1/deployment/portfolio_authority_cli.py)
+2. `attach`의 `accounts`에 지정한 계좌 쌍에만 Portfolio 읽기를 부여한다. `update`가 `true`이면 그 계좌 쌍에 갱신 권한도 부여한다. 기존 Portfolio grant가 있으면 이미 승인된 동일한 계좌 목록과 갱신 권한을 입력한다. 기존 연구 범위, 암호 등록, 다른 사용자 권한은 보존한다. 권한을 부여받은 사용자는 다시 로그인한다.
 3. `ik start`와 `ik status`를 실행하고 Windows에서 28090 건강 응답과 `ik endpoint`를 대조한다. 앱에서 로컬 사용자로 로그인한 뒤 **계좌 갱신**을 열어 계좌 이름, 등록한 보유·현금 값과 행별 관측 시각을 대조한다. 적용 전 표에서 전후값과 누락·충돌·선택 제외를 확인한다. 사용자가 복사본에서 변경 한 묶음을 승인하고 새로 로그인한 뒤 값을 재조회한다.
 
 환경은 승인된 로컬 저장판과 수동 관측을 다룬다. 날짜만 입력한 자료는 날짜 정밀도를 유지한다. 시각을 입력하는 경우 앱은 KST로 해석한다. 같은 포트폴리오의 다른 저장판이 먼저 반영되면 새로 조회한 뒤 미리보기를 다시 만든다. 통신이 끊겨 적용 결과가 불명확하면 계좌를 먼저 다시 읽는다. 서비스 재시작은 미결 검토를 만료시키며 반영된 체크포인트를 보존한다. 승인 응답을 받은 경우 서버가 해당 체크포인트를 읽어 대조한 뒤 앱이 최신 상태를 한 번 더 조회한다. 프로필 백업·복구 시 계좌 저널 두 개도 같은 시점의 `state/` 백업으로 다룬다.
@@ -74,16 +96,31 @@ wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/s
 
 기본 프로필은 `~/.local/share/investkitchen`이다. 다른 프로필은 명령 앞에 `--root <WSL의 전용 경로>`를 붙인다. Linux 파일시스템에서 WSL 사용자 소유의 `0700` 디렉터리를 사용한다. `config/`와 `state/`는 Git 밖에 보관한다. `run/`은 잠금, PID, 로그만 보관한다.
 
-- T29에는 **이미 접수한** 시장판 DB의 일관된 SQLite 백업을 `state/editions.sqlite`로 둔다. T31과 분석법에는 이미 승인한 연구 DB의 백업을 `state/research.sqlite`로 둔다. 새 프로필을 `init`한 뒤 최초 `password` 또는 `start` 전에, 두 목적지 파일이 존재하지 않는 것을 확인하고 백업 파일을 복사한다. 원본 서비스 또는 발행기가 쓰고 있다면 SQLite Backup API로 만든 백업을 사용한다. 판 ID, 범위 ID, 기존 승인·자료 이력은 유지한다. 기존 대상 DB에 합칠 때는 기존 수신·승인 흐름을 사용한다. [시장판 수신 계약](preopen-market-edition-contract.ko.md)
+- T29에는 **이미 접수한** 시장판 DB의 일관된 SQLite 백업을 준비한다. T31과 분석법에는 이미 승인한 연구 DB의 백업을 준비한다. 원본 서비스 또는 발행기가 쓰고 있다면 SQLite Backup API로 만든 백업을 사용한다. [시장판 수신 계약](preopen-market-edition-contract.ko.md)
 - 이미 승인한 멘토 Knowledge는 쓰기가 멈춘 백업에서 대상 `state/knowledge/<research_thesis_scope_id>/knowledge-journal.jsonl`이 없을 때 복사한다. 범위마다 별도의 저널을 둔다. 원문만 있다면 기존 T25의 출처·화자·시각·인용 위치가 포함된 미리보기와 신뢰 승인으로 등록한다. 기존 승인 도구의 쓰기 루트를 해당 범위 디렉터리로 지정한다. `native_knowledge_cli preview`와 `apply`의 `--native-store-root`는 동일해야 하며, `apply`에는 별도 신뢰 승인 저장소, principal, grant, 해당 미리보기의 승인 증거가 필요하다. 다음에 조사할 가설은 T31에, 멘토 자료를 바탕으로 한 분석 절차는 분석법 미리보기와 승인으로 저장한다. [Knowledge 등록 CLI](../protocol/v1/deployment/native_knowledge_cli.py) · [기존 등록·정정 계약](gemini-confirmed-writes.ko.md)
 - 파일 손상이나 잘못된 변경에서 복구할 때는 기존 프로필을 보존한 채 **새 루트**에서 중지 상태의 백업을 연다. `revoke-sessions`는 복구본에 들어 있던 이전 세션과 미결 검토를 철회한다. 승인된 판본은 보존한다. 파일 복사를 하는 동안 이 프로필을 대상으로 쓰는 발행·등록 작업도 중지한다.
+
+### 승인 자료 선택과 적용
+
+서비스와 별도 발행·등록 작업을 중지하고 `ik attach`를 실행한다. 숨김 프롬프트에 다음 형태의 JSON을 한 줄로 입력한다. 연결이 승인된 키만 포함한다. `portfolio.backup`은 오프라인 백업의 `state`에 해당하며 `portfolio-checkpoints/checkpoints.jsonl`과 `portfolio-journal/write-journal.jsonl`이 모두 있어야 한다. 쓰기 이력이 없는 백업은 같은 시점의 빈 저널을 포함한다. 두 SQLite 값은 개별 백업 파일의 절대 경로다. 파일을 준비하는 경우 WSL 사용자 소유 `0700` 디렉터리에서 `0600`으로 보관하고 `ik attach --stdin < "$selection"`을 사용한다.
+
+```json
+{"editions":"<승인 시장판 SQLite>","research":"<승인 연구 SQLite>","portfolio":{"backup":"<승인 Portfolio 백업의 state 경로>","subject":"<등록한 로컬 로그인 이름>","accounts":[{"portfolio_id":"<승인 ID>","account_id":"<승인 ID>"}],"update":false}}
+```
+
+`attach`는 이미 설정된 범위가 원본의 승인 판과 일치하는지 검사하고, 체크포인트가 같은 저널 접두부를 참조하는지와 선택한 계좌가 복원되는지 확인한다. 원본과 기존 목적지 자료를 보존한다. 새 프로필로 연결하는 연구 백업에서는 승인 자료를 유지하고 복사본의 이전 암호 검증값과 세션을 제거한다. 연구 암호와 SQLite 저장판을 함께 준비할 때는 먼저 연결한 뒤 로컬 암호를 등록한다. 기존 DB의 추가 자료는 기존 수신·승인 흐름으로 합친다.
+
+범위가 다르다는 오류가 나면 원본의 승인 ID를 다시 확인한다. 아직 암호나 자료가 없는 초기 설정을 바꿔야 하면 기존 설정을 `ik backup`으로 보존하고, 새 사설 루트에서 `--root <새 루트> setup --port 28090`을 실행한다. 다른 루트를 선택하면 이후의 `attach`, `password`, `start`, `endpoint`에도 같은 루트를 지정한다.
+
+검증에 성공하면 프로필의 사전 백업을 만든 뒤 연결한다. 적용 도중 중단되면 `ik readiness`가 오류를 보고한다. 서비스가 중지된 채로 `ik attach --resume`을 실행하면 이미 검증해 둔 복사본에서 이어서 적용한다. 사전 백업은 `backups/` 아래 출력된 이름으로 남는다.
+
+### 백업과 복구
 
 ```bash
 ik stop
 umask 077
 profile="$HOME/.local/share/investkitchen"
-backup="$(mktemp -d "$HOME/investkitchen-backup.XXXXXXXX")"
-cp -a "$profile/config" "$profile/state" "$backup/"
+backup="$profile/backups/$(ik backup)"
 restore="$(mktemp -d "$HOME/investkitchen-restored.XXXXXXXX")"
 cp -a "$backup/config" "$backup/state" "$restore/"
 ik --root "$restore" revoke-sessions
@@ -100,7 +137,8 @@ export INVEST_TEST_ANALYST_SCRIPTS=/path/to/invest-analyst/skills/draft-hachangw
 export T09_ANALYST_ROOT=/path/to/invest-analyst
 test -f "$INVEST_TEST_ANALYST_SCRIPTS/run_trading_materials.py"
 py="$HOME/.local/share/investkitchen-venv/bin/python"
-"$py" -m pytest -q protocol/v1/tests/test_local_research_service.py \
+"$py" -m pytest -q protocol/v1/tests/test_local_research_setup.py \
+  protocol/v1/tests/test_local_research_service.py protocol/v1/tests/test_local_portfolio_http.py \
   protocol/v1/tests/test_t29_market_edition_http.py protocol/v1/tests/test_t31_research_thesis_http.py \
   protocol/v1/tests/test_t31_mcp.py protocol/v1/tests/test_mentor_history.py \
   protocol/v1/tests/test_analysis_methods.py protocol/v1/tests/test_research_dispatch.py

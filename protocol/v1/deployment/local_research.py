@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-import getpass
 import json
 import os
 from pathlib import Path
@@ -19,6 +18,7 @@ from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 from uuid import uuid4
 
+from protocol.v1.deployment import local_research_setup as setup
 from protocol.v1.security.local_research_sessions import LocalResearchSessions, OWNER_PERMISSIONS, read_grants
 
 MODULE = "protocol.v1.deployment.local_research"
@@ -32,6 +32,8 @@ class ServiceError(Exception):
 
 class Profile:
     def __init__(self, path):
+        if path.is_symlink():
+            raise ServiceError("The profile root must be a real directory.")
         self.root = path.resolve()
         if any((parent / ".git").exists() for parent in (self.root, *self.root.parents)):
             raise ServiceError("The profile must be outside Git.")
@@ -116,19 +118,25 @@ class Profile:
     def password(self, args):
         self.require_stopped()
         _, grants = self.settings()
-        if args.subject not in grants:
+        subject = args.subject
+        if subject is None and not args.password_stdin:
+            subject = setup.local_input("Local login name: ")
+        if subject not in grants:
             raise ServiceError("Add the subject to the local profile grants first.")
+        if args.subject is None and not args.replace and setup.has_password(self.research, {subject}):
+            print("Passphrase already registered. Existing credentials were preserved.")
+            return
         if args.password_stdin:
             password = sys.stdin.readline(514).rstrip("\r\n")
         else:
             if not sys.stdin.isatty():
                 raise ServiceError("Use an interactive WSL terminal or supply a private pipe with --password-stdin.")
-            password = getpass.getpass("Passphrase: ")
-            if password != getpass.getpass("Repeat passphrase: "):
+            password = setup.local_input("Passphrase: ")
+            if password != setup.local_input("Repeat passphrase: "):
                 raise ServiceError("Passphrases did not match.")
         sessions = LocalResearchSessions(self.research, grants)
         sessions.initialize()
-        sessions.set_password(args.subject, password)
+        sessions.set_password(subject, password)
         print("Passphrase registered. Previous sessions for this subject were revoked.")
 
     def revoke_sessions(self):
@@ -222,6 +230,7 @@ def check_running_endpoint(record, endpoint):
 
 
 def start(profile):
+    setup.require_complete(profile)
     endpoint, grants = profile.settings()
     record = profile.running()
     if record is not None:
@@ -231,7 +240,7 @@ def start(profile):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener, profile.lock.open("a+b") as lock:
         if not try_lock(lock):
             raise ServiceError("Service is already running for this profile.")
-        if not profile.research.is_file() or not LocalResearchSessions(profile.research, grants).has_credentials():
+        if not setup.has_password(profile.research, grants):
             raise ServiceError("Register a passphrase before starting the service.")
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -344,9 +353,19 @@ def main(argv=None):
     init.add_argument("--research-scope", required=True)
     init.add_argument("--market-scope", required=True)
     init.add_argument("--port", type=int, default=DEFAULT_PORT)
+    first_use = commands.add_parser("setup", help="Enter the local username and approved scope IDs privately")
+    first_use.add_argument("--port", type=int, default=28090)
     password = commands.add_parser("password")
-    password.add_argument("subject")
+    password.add_argument("subject", nargs="?")
     password.add_argument("--password-stdin", action="store_true")
+    password.add_argument("--replace", action="store_true", help="Replace an existing passphrase using hidden input")
+    attach = commands.add_parser("attach", help="Attach selected approved backups to a stopped profile")
+    source = attach.add_mutually_exclusive_group()
+    source.add_argument("--stdin", action="store_true", help="Read a private JSON selection from stdin")
+    source.add_argument("--resume", action="store_true", help="Complete an interrupted attachment")
+    commands.add_parser("backup", help="Back up the stopped profile to its private backups directory")
+    commands.add_parser("prepare", help="Create the private profile directories without assigning scopes")
+    commands.add_parser("readiness", help="Report onboarding and service status without private identifiers")
     for command in ("endpoint", "start", "status", "stop", "restart", "revoke-sessions"):
         commands.add_parser(command)
     worker = commands.add_parser("_serve")
@@ -358,18 +377,51 @@ def main(argv=None):
     os.umask(0o077)
     try:
         profile = Profile(args.root)
-        profile.prepare(initialize=args.command == "init")
+        if args.command == "readiness" and not profile.root.exists():
+            return setup.unconfigured()
+        profile.prepare(initialize=args.command in {"init", "setup", "prepare"})
+        if args.command == "setup" and not profile.config.exists():
+            if any(path.is_symlink() or path.is_file()
+                   for folder in (profile.state, profile.config.parent) for path in folder.rglob("*")):
+                raise ServiceError("Existing profile data requires its original configuration.")
+            validate_port(args.port)
+            args.subject = setup.local_input("Local login name: ")
+            args.research_scope = setup.local_input("Approved research scope ID: ")
+            args.market_scope = setup.local_input("Approved market edition scope ID: ")
         if args.command == "_serve":
             serve(profile, args)
             return 0
         with (profile.control / "control.lock").open("a+b") as controller:
             import fcntl
 
-            fcntl.flock(controller, fcntl.LOCK_EX)
+            try:
+                mode = fcntl.LOCK_SH | fcntl.LOCK_NB if args.command == "readiness" else fcntl.LOCK_EX
+                fcntl.flock(controller, mode)
+            except BlockingIOError:
+                raise ServiceError("Another local profile command is in progress. Retry readiness.") from None
+            if args.command not in {"readiness", "attach", "stop"}:
+                setup.require_complete(profile)
             if args.command == "init":
                 profile.init(args)
+            elif args.command == "prepare":
+                if profile.config.exists():
+                    profile.settings()
+                print("Private profile directories are ready.")
+            elif args.command == "setup":
+                if profile.config.exists():
+                    profile.settings()
+                    print("Existing profile preserved.")
+                else:
+                    profile.init(args)
             elif args.command == "password":
                 profile.password(args)
+            elif args.command == "backup":
+                profile.require_stopped()
+                profile.settings()
+                print(setup.backup(profile))
+            elif args.command == "attach":
+                profile.require_stopped()
+                setup.attach(profile, args)
             elif args.command == "revoke-sessions":
                 profile.revoke_sessions()
             elif args.command == "endpoint":
@@ -386,6 +438,16 @@ def main(argv=None):
                     check_running_endpoint(record, endpoint)
                 stop(profile)
                 start(profile)
+            elif args.command == "readiness":
+                if not profile.config.exists():
+                    return setup.unconfigured()
+                endpoint, grants = profile.settings()
+                record = profile.running()
+                if record is not None:
+                    check_running_endpoint(record, endpoint)
+                    if not ready(endpoint, legacy_running=True):
+                        raise ServiceError("Running service did not return health for the configured endpoint.")
+                return setup.readiness(profile, endpoint, grants, running=record is not None)
             else:
                 endpoint, _ = profile.settings()
                 record = profile.running()
@@ -396,10 +458,14 @@ def main(argv=None):
                 if not ready(endpoint, legacy_running=True):
                     raise ServiceError("Running service did not return health for the configured endpoint.")
                 print(f'Running {url(endpoint["port"])}')
-    except ServiceError as exc:
+    except (ServiceError, setup.SetupError) as exc:
+        if args.command == "readiness":
+            print(json.dumps({"state": "error"}))
         print(str(exc), file=sys.stderr)
         return 2
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error):
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error, EOFError):
+        if args.command == "readiness":
+            print(json.dumps({"state": "error"}))
         print("Local service configuration or state error. Check the private profile and run/service.log.",
               file=sys.stderr)
         return 2
