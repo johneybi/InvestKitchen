@@ -1,0 +1,7 @@
+anyio>=4.9,<5
+jsonschema>=4.20,<5
+pydantic>=2.11,<3
+rfc3339-validator==0.1.4
+rfc3986-validator==0.1.1
+starlette>=0.47,<2
+uvicorn>=0.34,<1

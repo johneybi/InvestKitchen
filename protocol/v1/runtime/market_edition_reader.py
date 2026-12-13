@@ -9,6 +9,7 @@ import sqlite3
 
 
 PAGE_BYTES = 32 * 1024
+EDITION_KINDS = ("preopen", "intraday")
 EDITION_FIELDS = ("edition_id", "market", "trade_date", "kind")
 EDITION_COLUMNS = "edition_id, market, trade_date, kind, revision, publisher_id, accepted_at, payload"
 CANDIDATE_FIELDS = ("candidate_id", "name", "status", "reason", "recheck")
@@ -122,29 +123,66 @@ class MarketEditionReader:
         self._uri = database.resolve().as_uri() + "?mode=ro"
         self._viewer = viewer_editions_url.rstrip("/") if viewer_editions_url else None
 
-    def _read(self, *, edition_id=None, stream=None, comparison_trade_date=None):
+    def _find(self, db, *, edition_id=None, stream=None):
         query = f"SELECT {EDITION_COLUMNS} FROM editions WHERE scope_id = ? AND market = 'KR'"
         if stream is None:
             kind_parameters = ", ".join("?" for _ in self._kinds)
             query += f" AND edition_id = ? AND kind IN ({kind_parameters})"
             parameters = (self._scope, edition_id, *self._kinds)
         else:
+            if stream[0] != "KR" or stream[2] not in self._kinds:
+                return None
             query += " AND trade_date = ? AND kind = ? ORDER BY revision DESC LIMIT 1"
             parameters = (self._scope, *stream[1:])
+        row = db.execute(query, parameters).fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row["payload"])
+        if any(payload[key] != row[key] for key in EDITION_FIELDS):
+            raise ValueError("stored edition identifiers disagree")
+        return row, payload
+
+    def _read(self, *, edition_id=None, stream=None, comparison_trade_date=None):
         with closing(sqlite3.connect(self._uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             if comparison_trade_date is not None:
                 db.execute("BEGIN")
-            row = db.execute(query, parameters).fetchone()
-            if row is None:
+            found = self._find(db, edition_id=edition_id, stream=stream)
+            if found is None:
                 return None
-            payload = json.loads(row["payload"])
-            if any(payload[key] != row[key] for key in EDITION_FIELDS):
-                raise ValueError("stored edition identifiers disagree")
+            row, payload = found
             previous = None
             if comparison_trade_date is not None:
                 previous = self._comparison_id(db, row, comparison_trade_date, payload["source_cutoff_at"])
             return row, payload, previous
+
+    def select_market_edition(self, *, market, trade_date, kind=None):
+        """Resolve a committed stream head without returning report contents."""
+        if market != "KR" or (kind is not None and kind not in EDITION_KINDS):
+            raise ValueError("Unsupported market or edition kind")
+        _trade_date(trade_date)
+        try:
+            with closing(sqlite3.connect(self._uri, uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                kinds = self._kinds if kind is None else (kind,)
+                heads = [self._find(db, stream=(market, trade_date, current)) for current in kinds]
+            selections = []
+            for head in heads:
+                if head is None:
+                    continue
+                row, payload = head
+                selections.append({"status": "ok", **_fields(row, (*EDITION_FIELDS, "revision", "accepted_at")),
+                                   **_fields(payload, ("source_cutoff_at", "published_at"))})
+            if not selections:
+                return {"status": "not_published", "market": market, "trade_date": trade_date, "kind": kind}
+            return max(selections, key=lambda edition: (
+                _instant(edition["source_cutoff_at"]),
+                _instant(edition["published_at"]),
+                edition["kind"] == "intraday",
+            ))
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return {"status": "unavailable"}
 
     def _comparison_id(self, db, row, trade_date, cutoff):
         deadline = _instant(cutoff)

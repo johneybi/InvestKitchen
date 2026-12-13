@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "edition_id": "10000000-0000-4000-8000-000000000001",
+  "market": "KR",
+  "trade_date": "2026-11-20",
+  "kind": "preopen",
+  "parent_edition_id": null,
+  "source_cutoff_at": "2026-11-20T07:00:00+09:00",
+  "published_at": "2026-11-20T07:04:00+09:00",
+  "snapshot": {
+    "snapshot_id": "20000000-0000-4000-8000-000000000001",
+    "scope": "합성 거래소 공시 표본",
+    "screened_count": 12,
+    "coverage": "partial",
+    "gaps": [
+      "거래대금 자료 미도착"
+    ],
+    "sources": [
+      {
+        "source_id": "s1",
+        "publisher": "합성 공시처",
+        "title": "공급계약 정정",
+        "url": "https://example.org/disclosures/fixture-1",
+        "known_at": "2026-11-20T06:52:00+09:00",
+        "excerpt": "계약 기간을 연장했다."
+      }
+    ]
+  },
+  "report": {
+    "title": "장전 시장판",
+    "summary": "계약 정정 1건을 우선 확인한다.",
+    "themes": [
+      "공급계약"
+    ],
+    "body_markdown": "## 공급계약\n합성종목 A의 계약 기간이 연장됐다.",
+    "candidates": [
+      {
+        "candidate_id": "KRX:000001",
+        "name": "합성종목 A",
+        "status": "watch",
+        "reason": "계약 기간 정정",
+        "recheck": "금액 변경 공시 여부",
+        "evidence": [
+          {
+            "type": "fact",
+            "text": "정정 공시에서 계약 기간 연장을 확인했다.",
+            "source_ids": [
+              "s1"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

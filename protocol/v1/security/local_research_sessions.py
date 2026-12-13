@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore, ThesisError, digest, token_matches
-from protocol.v1.security.oauth_resource import (
+from protocol.v1.security.read_grants import (
     MARKET_EDITION_READ_PERMISSION, MENTOR_HISTORY_READ_PERMISSION, METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION,
     ReadGrant, ReadPermission, StrategyDraftAccountScope, THESIS_ACCOUNT_WRITE_PERMISSION, THESIS_READ_PERMISSION,
     THESIS_WRITE_PERMISSION,
