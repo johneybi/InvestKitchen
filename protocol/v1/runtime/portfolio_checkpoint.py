@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import fcntl
 import json
 import os
 from datetime import date, datetime, time, timezone
@@ -9,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from protocol.v1.adapters.common import PROTOCOL_VERSION, canonical_json, digest, timepoint
-from protocol.v1.runtime.journal_lock import journal_lock
+from protocol.v1.runtime.journal_lock import journal_lock, replace_with_appended_row
 from protocol.v1.runtime.native_write_store import NativeWriteStore, StoreConflict, StoreCorrupt
 from protocol.v1.runtime.portfolio_materializer import MaterializationBlocked, materialize_portfolio
 
@@ -308,39 +307,36 @@ class PortfolioCheckpointStore:
                 return row
         raise CheckpointError("checkpoint_not_found")
 
-    def append(self, checkpoint: dict[str, Any], *, expected_checkpoint_id: str | None = None) -> None:
+    def append(self, checkpoint: dict[str, Any], *, expected_checkpoint_id: str | None = None,
+               require_new: bool = False) -> None:
         if self.read_only:
             raise PermissionError("Read-only checkpoints cannot be changed")
         _validate_checkpoint_record(checkpoint)
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "r+") as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        with journal_lock(self.root, self.lock_path, exclusive=True):
+            rows = self._read_unlocked()
+            checkpoint_id = str(checkpoint.get("checkpoint_id") or "")
+            if not checkpoint_id or any(row.get("checkpoint_id") == checkpoint_id for row in rows):
+                raise CheckpointError("checkpoint_identity_conflict")
+            previous = next((row for row in reversed(rows) if row["portfolio_id"] == checkpoint["portfolio_id"]), None)
+            if ((require_new and previous is not None) or (expected_checkpoint_id is not None and
+                    (previous is None or previous["checkpoint_id"] != expected_checkpoint_id))):
+                raise CheckpointError("preview_stale")
+            _validate_checkpoint_successor(previous, checkpoint)
+            encoded = (canonical_json(checkpoint) + "\n").encode("utf-8")
+            if os.name == "nt":
+                replace_with_appended_row(self.journal_path, encoded)
+                return
+            out_fd = os.open(self.journal_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             try:
-                rows = self._read_unlocked()
-                checkpoint_id = str(checkpoint.get("checkpoint_id") or "")
-                if not checkpoint_id or any(row.get("checkpoint_id") == checkpoint_id for row in rows):
-                    raise CheckpointError("checkpoint_identity_conflict")
-                previous = next((row for row in reversed(rows) if row["portfolio_id"] == checkpoint["portfolio_id"]), None)
-                if expected_checkpoint_id is not None and (
-                    previous is None or previous["checkpoint_id"] != expected_checkpoint_id
-                ):
-                    raise CheckpointError("preview_stale")
-                _validate_checkpoint_successor(previous, checkpoint)
-                encoded = (canonical_json(checkpoint) + "\n").encode("utf-8")
-                out_fd = os.open(self.journal_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-                try:
-                    view = memoryview(encoded)
-                    while view:
-                        written = os.write(out_fd, view)
-                        if written <= 0:
-                            raise OSError("checkpoint journal write failed")
-                        view = view[written:]
-                    os.fsync(out_fd)
-                finally:
-                    os.close(out_fd)
+                view = memoryview(encoded)
+                while view:
+                    written = os.write(out_fd, view)
+                    if written <= 0:
+                        raise OSError("checkpoint journal write failed")
+                    view = view[written:]
+                os.fsync(out_fd)
             finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                os.close(out_fd)
 
 
 def build_checkpoint(
@@ -404,6 +400,7 @@ def persist_checkpoint(
     checkpoint: dict[str, Any],
     *,
     expected_checkpoint_id: str | None = None,
+    require_new: bool = False,
 ) -> None:
     _validate_checkpoint_record(checkpoint)
     cursor = checkpoint.get("write_cursor")
@@ -436,7 +433,7 @@ def persist_checkpoint(
         current_count = int(cursor.get("event_count", -1))
         if current_count < previous_count:
             raise CheckpointError("checkpoint_cursor_regression")
-    checkpoint_store.append(checkpoint, expected_checkpoint_id=expected_checkpoint_id)
+    checkpoint_store.append(checkpoint, expected_checkpoint_id=expected_checkpoint_id, require_new=require_new)
 
 
 def bind_reconciliation_acceptance(
