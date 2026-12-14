@@ -22,6 +22,9 @@ const scratch = await mkdtemp(join(temp, 'investkitchen-headless-'));
 const prefix = '10000000-0000-4000-8000-00000000000';
 const date = '2026-11-20';
 const revisedId = prefix + '2';
+const intradayId = prefix + '3';
+const lateCorrectionId = prefix + '5';
+const parkedId = prefix + '9';
 const errors = [];
 let server;
 let browser;
@@ -78,6 +81,58 @@ sessions = LocalResearchSessions(root / "web-sessions.sqlite", read_grants(confi
 for subject in ("no-market", "other"):
     sessions.set_password(subject, password)
 assert not {"mcp", "jwt", "fcntl"} & sys.modules.keys()
+`;
+
+// Hold the result of a real authenticated detail read until after navigation or logout.
+async function holdBaseline(page, origin) {
+  const received = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  let intercepted = false;
+  await page.route(origin + '/api/v1/market-editions/' + revisedId, async (route) => {
+    intercepted = true;
+    try {
+      const response = await route.fetch({ timeout: 10_000 });
+      received.resolve(response.status());
+      await release.promise;
+      // Navigation can abort the browser request while the upstream response is held.
+      await route.fulfill({ response }).catch(() => {});
+    } catch (error) {
+      received.reject(error);
+    } finally {
+      finished.resolve();
+    }
+  }, { times: 1 });
+  return {
+    async status() {
+      const timeout = new AbortController();
+      try {
+        return await Promise.race([
+          received.promise,
+          pause(10_000, undefined, { signal: timeout.signal }).then(() => {
+            throw new Error('No pinned baseline response reached the test');
+          }),
+        ]);
+      } finally {
+        timeout.abort();
+      }
+    },
+    async release() {
+      release.resolve();
+      if (intercepted) await finished.promise;
+    },
+  };
+}
+
+// Park the baseline row in the synthetic database without changing the intraday pin.
+const moveFixtureBaseline = `
+from contextlib import closing
+import sqlite3, sys
+database, old_id, new_id = sys.argv[1:]
+with closing(sqlite3.connect(database)) as db, db:
+    db.execute("PRAGMA foreign_keys=OFF")
+    changed = db.execute("UPDATE editions SET edition_id=? WHERE edition_id=?", (new_id, old_id))
+    assert changed.rowcount == 1
 `;
 
 async function visible(locator) {
@@ -153,6 +208,8 @@ try {
   const page = await context.newPage();
   page.on('pageerror', (error) => { errors.push(error.message); });
   const productApi = (path) => context.request.get(origin + path);
+  const intradayRoute = '#/today?date=' + date + '&phase=intraday&edition=' + intradayId;
+  const comparison = page.getByRole('region', { name: '장전 대비 변화' });
   const pinned = '#/today?date=' + date + '&phase=preopen&edition=' + revisedId + '&candidate=KRX%3A000002';
   await page.goto(entry + pinned);
   await login(page, 'wrong-user');
@@ -162,7 +219,7 @@ try {
   await visible(page.getByText('제품 · 합성 시험 자료'));
   assert.equal((await productApi('/api/v1/market-editions/' + revisedId)).status(), 200);
   await page.getByRole('link', { name: '장전', exact: true }).click();
-  await visible(page.getByRole('heading', { name: '장전 시장판 · 정정' }));
+  await visible(page.getByRole('heading', { name: '장전 시장판 · 후속 정정' }));
   await visible(page.getByText('자료 일부 미도착', { exact: false }));
   const search = page.getByRole('searchbox', { name: '통합 검색' });
   await search.fill('합성종목 B');
@@ -175,7 +232,7 @@ try {
     'https://example.org/disclosures/fixture-1');
   await page.getByRole('link', { name: '이 종목 AI 상담' }).click();
   await visible(page.getByRole('heading', { name: '종목 상담' }));
-  await visible(page.getByText(revisedId, { exact: true }));
+  await visible(page.getByText(lateCorrectionId, { exact: true }));
   await visible(page.getByText('합성종목 B · KRX:000002'));
   assert.equal(await page.getByRole('navigation', { name: '시장 시점' }).count(), 0);
   await page.reload();
@@ -185,17 +242,90 @@ try {
   assert.equal(await page.getByRole('link', { name: /합성종목 B KRX/ }).getAttribute('aria-current'), 'true');
   await page.getByRole('link', { name: '이 판으로 장세 질문' }).click();
   await visible(page.getByRole('heading', { name: '장세 질문' }));
-  await visible(page.getByText(revisedId, { exact: true }));
+  await visible(page.getByText(lateCorrectionId, { exact: true }));
   await page.getByRole('link', { name: '문맥 해제' }).click();
   await visible(page.getByRole('heading', { name: '새 대화' }));
-  assert.equal(await page.getByText(revisedId, { exact: true }).count(), 0);
+  assert.equal(await page.getByText(lateCorrectionId, { exact: true }).count(), 0);
   console.log('PASS product stored edition, source, candidate, chat context, reload and Back');
 
   await page.getByRole('link', { name: '오늘', exact: true }).click();
   await day(page, date);
   await visible(page.getByRole('heading', { name: '장중 시장판' }));
-  await day(page, '2026-11-19');
-  await visible(page.getByRole('heading', { name: '11월 19일 장전 시장판' }));
+  await page.getByRole('link', { name: '장중', exact: true }).click();
+  await visible(comparison.getByText(revisedId, { exact: true }));
+  await visible(comparison.getByText('장전 시장판 · 정정 · 개정 2'));
+  assert.equal(await comparison.getByText('후속 정정', { exact: false }).count(), 0);
+  assert.ok(await page.evaluate(() => document.getElementById('edition-name')
+    .compareDocumentPosition(document.getElementById('intraday-comparison')) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await comparison.getByText('종목별 순위 변화와 자료 공백').click();
+  const change = (name) => comparison.getByRole('article').filter({
+    has: page.getByRole('heading', { name, exact: true }),
+  });
+  const b = change('합성종목 B');
+  const a = change('합성종목 A');
+  await visible(b.getByText('장전 2위 → 장중 1위'));
+  await visible(b.getByText('납품 일정 공시를 확인해 우선 관찰로 올렸다.', { exact: false }));
+  await visible(a.getByText('장중 거래대금 수신 지연 · 수치 미확인', { exact: false }));
+  await visible(a.locator('time[datetime="2026-11-20T11:15:00+09:00"]'));
+  await visible(page.locator('.edition-header time[datetime="2026-11-20T11:30:00+09:00"]'));
+  await visible(page.locator('.edition-header').getByText('저장소 수신 시각'));
+  await b.getByRole('link', { name: '합성종목 B 장전 근거 열기' }).click();
+  await visible(page.getByText(revisedId, { exact: true }));
+  await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
+  await page.getByRole('button', { name: '공급계약 정정' }).click();
+  const original = page.getByRole('article', { name: '공급계약 정정' });
+  assert.equal(await original.getByRole('link', { name: '원문 열기' }).getAttribute('href'),
+    'https://example.org/disclosures/fixture-1');
+  await page.goBack();
+  await visible(comparison.getByText(revisedId, { exact: true }));
+  await comparison.getByText('종목별 순위 변화와 자료 공백').click();
+  await b.getByRole('link', { name: '합성종목 B 장중 근거 열기' }).click();
+  await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
+  await visible(page.getByRole('button', { name: '장중 납품 일정 공시' }));
+  await page.getByRole('link', { name: '이 종목 AI 상담' }).click();
+  await visible(page.getByText(intradayId, { exact: true }));
+  await visible(page.getByText('합성종목 B · KRX:000002'));
+  await page.goBack();
+  await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
+  console.log('PASS pinned intraday comparison, B 2 to 1, A gap clocks, original source and chat');
+
+  const sampleDatabase = join(profile, 'editions.sqlite');
+  async function moveBaseline(oldId, newId) {
+    const result = await run(['-c', moveFixtureBaseline, sampleDatabase, oldId, newId]).finished;
+    assert.equal(result.status, 0, result.output);
+  }
+  await moveBaseline(revisedId, parkedId);
+  try {
+    await page.goto(entry + intradayRoute);
+    await visible(comparison.getByText('이 범위에서 지정된 장전판을 찾을 수 없습니다.'));
+    await visible(page.getByRole('heading', { name: '장중 시장판' }));
+    await visible(page.getByRole('link', { name: /합성종목 B KRX/ }));
+    assert.equal(await comparison.getByText('후속 정정', { exact: false }).count(), 0);
+    assert.equal((await productApi('/api/v1/market-editions/' + revisedId)).status(), 404);
+    assert.equal((await productApi('/api/v1/market-editions/' + intradayId)).status(), 200);
+  } finally {
+    await moveBaseline(parkedId, revisedId);
+  }
+  await comparison.getByRole('button', { name: '기준판 다시 조회' }).click();
+  await visible(comparison.getByText(revisedId, { exact: true }));
+  console.log('PASS missing baseline leaves the saved intraday edition open and retry restores comparison');
+
+  const delayed = await holdBaseline(page, origin);
+  const previousDay = page.getByRole('heading', { name: '11월 19일 장전 시장판' });
+  try {
+    await page.goto(entry + '#/today?date=' + date);
+    await visible(comparison.getByText('기준 장전판 확인 중…'));
+    assert.equal(await delayed.status(), 200);
+    await day(page, '2026-11-19');
+    await visible(previousDay);
+  } finally {
+    await delayed.release();
+  }
+  await visible(previousDay);
+  assert.equal(await comparison.count(), 0);
+  assert.equal(await page.getByText(revisedId, { exact: true }).count(), 0);
+  console.log('PASS late baseline response cannot restore the previous trading date');
+
   await page.getByRole('link', { name: '마감', exact: true }).click();
   await visible(page.getByText('마감판 자료는 아직 제공되지 않습니다.'));
   const database = join(profile, 'editions.sqlite');
@@ -215,18 +345,25 @@ try {
   await visible(page.getByText('로컬 서비스에 연결할 수 없습니다. 서버를 실행한 후 다시 시도하세요.'));
   await start(profile);
   await page.getByRole('button', { name: '다시 조회' }).click();
-  await visible(page.getByRole('heading', { name: '장전 시장판 · 정정' }));
+  await visible(page.getByRole('heading', { name: '장전 시장판 · 후속 정정' }));
   await page.getByRole('link', { name: '설정', exact: true }).click();
   const refresh = page.waitForResponse((response) => response.url().endsWith('/local-session/refresh'));
   await page.getByRole('button', { name: '세션 갱신' }).click();
   assert.equal((await refresh).status(), 200);
   const secondTab = await context.newPage();
-  await secondTab.goto(entry + pinned);
-  await visible(secondTab.getByRole('heading', { name: '합성종목 B 근거' }));
-  await page.getByRole('button', { name: '로그아웃', exact: true }).click();
-  await visible(page.getByRole('heading', { name: '로컬 로그인' }));
-  await visible(secondTab.getByRole('heading', { name: '로컬 로그인' }));
+  const pendingLogout = await holdBaseline(secondTab, origin);
+  try {
+    await secondTab.goto(entry + intradayRoute);
+    await visible(secondTab.getByText('기준 장전판 확인 중…'));
+    assert.equal(await pendingLogout.status(), 200);
+    await page.getByRole('button', { name: '로그아웃', exact: true }).click();
+    await visible(page.getByRole('heading', { name: '로컬 로그인' }));
+    await visible(secondTab.getByRole('heading', { name: '로컬 로그인' }));
+  } finally {
+    await pendingLogout.release();
+  }
   assert.equal(await secondTab.getByText('합성종목 B', { exact: true }).count(), 0);
+  assert.equal(await secondTab.getByText(revisedId, { exact: true }).count(), 0);
   await secondTab.close();
   await page.goBack();
   await visible(page.getByRole('heading', { name: '로컬 로그인' }));

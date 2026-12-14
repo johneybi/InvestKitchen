@@ -211,7 +211,7 @@ class MarketEditionReader:
             **_fields(report, ("title", "summary", "themes")),
             "candidate_count": len(report["candidates"]),
         }
-        if row["kind"] == "intraday":
+        if row["kind"] == "intraday" and "baseline_edition_id" in payload:
             header["baseline_edition_id"] = payload["baseline_edition_id"]
         if self._viewer is not None:
             header["edition_url"] = f"{self._viewer}/{row['edition_id']}"

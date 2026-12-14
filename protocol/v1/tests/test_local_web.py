@@ -25,6 +25,8 @@ CREDENTIALS = {"subject": SUBJECT, "password": secrets.token_urlsafe(24)}
 STREAM = {"market": "KR", "trade_date": "2026-11-20"}
 FIRST = "10000000-0000-4000-8000-000000000001"
 REVISED = "10000000-0000-4000-8000-000000000002"
+INTRADAY = "10000000-0000-4000-8000-000000000003"
+LATE_CORRECTION = "10000000-0000-4000-8000-000000000005"
 
 
 @pytest.fixture
@@ -86,8 +88,14 @@ def test_committed_selection_and_detail(sample_profile, web_dist):
         assert (latest["kind"], latest["revision"]) == ("intraday", 1)
         intraday = client.get(f"{EDITIONS_PATH}/{latest['edition_id']}").json()
         assert intraday["baseline_edition_id"] == REVISED
+        assert [candidate["candidate_id"] for candidate in intraday["candidates"]] == ["KRX:000002", "KRX:000001"]
+        assert intraday["candidates"][1]["evidence_gap"] == "장중 거래대금 수신 지연 · 수치 미확인"
+        assert intraday["sources"][2]["known_at"] == "2026-11-20T11:15:00+09:00"
+        assert intraday["source_cutoff_at"] == "2026-11-20T11:30:00+09:00"
+        assert intraday["published_at"] == "2026-11-20T11:34:00+09:00"
+        assert intraday["accepted_at"]
         preopen = client.get(EDITIONS_PATH, params={**STREAM, "kind": "preopen"}).json()
-        assert (preopen["edition_id"], preopen["revision"]) == (REVISED, 2)
+        assert (preopen["edition_id"], preopen["revision"]) == (LATE_CORRECTION, 3)
         first = client.get(f"{EDITIONS_PATH}/{FIRST}").json()
         corrected = client.get(f"{EDITIONS_PATH}/{REVISED}").json()
         assert len(first["candidates"]) == 1
@@ -101,6 +109,21 @@ def test_committed_selection_and_detail(sample_profile, web_dist):
         assert client.get(EDITIONS_PATH, params={**STREAM, "trade_date": "2026-02-30"}).status_code == 400
         assert client.get(EDITIONS_PATH, params="?market=KR&market=KR").status_code == 400
         assert client.get(f"{EDITIONS_PATH}/invalid").status_code == 404
+
+
+def test_missing_comparison_reference_does_not_hide_intraday_detail(sample_profile, web_dist):
+    # Simulate an incomplete stored record after the normal validated seeding.
+    with closing(sqlite3.connect(sample_profile / "editions.sqlite")) as db, db:
+        payload = json.loads(db.execute("SELECT payload FROM editions WHERE edition_id=?", (INTRADAY,)).fetchone()[0])
+        del payload["baseline_edition_id"]
+        db.execute("UPDATE editions SET payload=? WHERE edition_id=?", (json.dumps(payload).encode(), INTRADAY))
+    with client_for(web_app(sample_profile, PORT, web_dist)) as client:
+        assert login(client).status_code == 201
+        detail = client.get(f"{EDITIONS_PATH}/{INTRADAY}")
+        assert detail.status_code == 200
+        assert detail.json()["kind"] == "intraday"
+        assert "baseline_edition_id" not in detail.json()
+        assert detail.json()["candidates"][0]["candidate_id"] == "KRX:000002"
 
 
 def test_scope_expiry_restart_and_unavailable(sample_profile, web_dist):
