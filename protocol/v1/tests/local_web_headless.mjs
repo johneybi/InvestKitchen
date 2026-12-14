@@ -225,7 +225,7 @@ try {
   await search.fill('합성종목 B');
   await page.getByLabel('검색 결과').getByRole('link', { name: '합성종목 B' }).click();
   await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
-  await page.getByRole('button', { name: '공급계약 정정' }).click();
+  await page.getByRole('button', { name: '공급계약 정정', exact: true }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), 'source-s1');
   const source = page.getByRole('article', { name: '공급계약 정정' });
   assert.equal(await source.getByRole('link', { name: '원문 열기' }).getAttribute('href'),
@@ -248,15 +248,114 @@ try {
   assert.equal(await page.getByText(lateCorrectionId, { exact: true }).count(), 0);
   console.log('PASS product stored edition, source, candidate, chat context, reload and Back');
 
+  // Observe the browser call boundary during the stored-edition round trip.
+  const q31Requests = [];
+  const q31Sockets = [];
+  const recordRequest = (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== origin || request.method() !== 'GET' || !/^\/app\/(?:assets\/.*)?$/.test(url.pathname)) {
+      q31Requests.push({ origin: url.origin, path: url.pathname, method: request.method() });
+    }
+  };
+  const recordSocket = (socket) => q31Sockets.push(socket.url());
+  page.on('request', recordRequest);
+  page.on('websocket', recordSocket);
+  try {
+    const overview = page.getByRole('heading', { name: '시황과 전망' });
+    const marketSummary = page.locator('.edition-header .summary');
+    const themes = page.getByRole('list', { name: '이 판의 테마' });
+    const materials = page.getByRole('button', { name: /관련 재료/ });
+    const candidateLinks = page.locator('a.candidate');
+    await page.goto(entry + '#/today?date=2026-11-19&phase=preopen');
+    await visible(overview);
+    await visible(themes.getByText('공급계약', { exact: true }));
+    const zeroSummary = await marketSummary.innerText();
+    assert.match(zeroSummary, /전망/);
+    assert.match(zeroSummary, /확인/);
+    await visible(page.getByText('이 판에 저장된 관련 종목이 없습니다.'));
+    assert.equal(await candidateLinks.count(), 0);
+    await page.getByRole('button', { name: '공급계약 정정 출처 보기' }).click();
+    const zeroSource = page.getByRole('article', { name: '공급계약 정정' });
+    assert.equal(await zeroSource.getByRole('link', { name: '원문 열기' }).getAttribute('href'),
+      'https://example.org/disclosures/fixture-1');
+
+    await page.goto(entry + '#/today?date=' + date + '&phase=preopen&edition=' + revisedId);
+    await visible(overview);
+    assert.equal(await marketSummary.innerText(), zeroSummary);
+    assert.equal(await materials.getAttribute('aria-expanded'), 'false');
+    assert.equal(await candidateLinks.count(), 0);
+    assert.ok(await overview.evaluate((heading) => heading.compareDocumentPosition(
+      document.getElementById('related-materials-heading')) & Node.DOCUMENT_POSITION_FOLLOWING));
+    await materials.click();
+    await visible(candidateLinks.first());
+    const expectedOrder = await candidateLinks.allTextContents();
+    assert.equal(expectedOrder.length, 2);
+    assert.match(expectedOrder[0], /1번.*합성종목 A/s);
+    assert.match(expectedOrder[1], /2번.*합성종목 B/s);
+    await candidateLinks.first().click();
+    await visible(page.getByRole('heading', { name: '합성종목 A 근거' }));
+    await visible(page.getByText(/단기/));
+    await candidateLinks.nth(1).click();
+    await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
+    await visible(page.getByText(/중장기/));
+    await page.getByRole('button', { name: '공급계약 정정', exact: true }).click();
+    const originalSource = page.getByRole('article', { name: '공급계약 정정' });
+    assert.equal(await originalSource.getByRole('link', { name: '원문 열기' }).getAttribute('href'),
+      'https://example.org/disclosures/fixture-1');
+
+    async function checkReturn() {
+      await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
+      await visible(originalSource);
+      await visible(page.locator('.edition-header').getByText(revisedId, { exact: true }));
+      assert.equal(await materials.getAttribute('aria-expanded'), 'true');
+      assert.deepEqual(await candidateLinks.allTextContents(), expectedOrder);
+      assert.equal(await candidateLinks.nth(1).getAttribute('aria-current'), 'true');
+    }
+
+    await page.getByRole('link', { name: '이 종목 AI 상담' }).click();
+    await visible(page.getByText(revisedId, { exact: true }));
+    await page.goBack();
+    await checkReturn();
+    await page.getByRole('link', { name: '이 종목 AI 상담' }).click();
+    await page.getByRole('link', { name: /저장판으로 돌아가기/ }).click();
+    await checkReturn();
+    await page.reload();
+    await checkReturn();
+    await page.getByRole('link', { name: '마감', exact: true }).click();
+    await visible(page.getByText('마감판 자료는 아직 제공되지 않습니다.'));
+    assert.equal(await overview.count(), 0);
+  } finally {
+    page.off('request', recordRequest);
+    page.off('websocket', recordSocket);
+  }
+  assert.ok(q31Requests.filter((request) => request.path === '/api/v1/market-editions/' + revisedId).length >= 3);
+  assert.deepEqual(q31Requests.filter(({ origin: requestOrigin, path, method }) =>
+    requestOrigin !== origin || method !== 'GET' ||
+      !/^\/(?:healthz|api\/v1\/(?:local-session|market-editions(?:\/[0-9a-f-]+)?))$/.test(path)), []);
+  assert.deepEqual(q31Sockets, []);
+  console.log('PASS Q31 market-first 0 and 2 candidates, saved sources and order on return, zero inference requests');
+
   await page.getByRole('link', { name: '오늘', exact: true }).click();
+  await page.waitForURL(/#\/today$/);
+  await page.waitForFunction(() => document.querySelector('.phases a[aria-current="page"]')?.textContent.trim() === '최신');
   await day(page, date);
-  await visible(page.getByRole('heading', { name: '장중 시장판' }));
+  try {
+    await visible(page.getByRole('heading', { name: '장중 시장판' }));
+  } catch (error) {
+    console.log('Market selection diagnostics', new URL(page.url()).hash,
+      await page.getByLabel('거래일').inputValue(), await page.getByRole('heading').allTextContents());
+    throw error;
+  }
   await page.getByRole('link', { name: '장중', exact: true }).click();
   await visible(comparison.getByText(revisedId, { exact: true }));
   await visible(comparison.getByText('장전 시장판 · 정정 · 개정 2'));
   assert.equal(await comparison.getByText('후속 정정', { exact: false }).count(), 0);
-  assert.ok(await page.evaluate(() => document.getElementById('edition-name')
-    .compareDocumentPosition(document.getElementById('intraday-comparison')) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await page.waitForFunction(() => {
+    const title = document.getElementById('edition-name');
+    const comparisonTitle = document.getElementById('intraday-comparison');
+    return title && comparisonTitle &&
+      (title.compareDocumentPosition(comparisonTitle) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
   await comparison.getByText('종목별 순위 변화와 자료 공백').click();
   const change = (name) => comparison.getByRole('article').filter({
     has: page.getByRole('heading', { name, exact: true }),
@@ -272,16 +371,15 @@ try {
   await b.getByRole('link', { name: '합성종목 B 장전 근거 열기' }).click();
   await visible(page.getByText(revisedId, { exact: true }));
   await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
-  await page.getByRole('button', { name: '공급계약 정정' }).click();
+  await page.getByRole('button', { name: '공급계약 정정', exact: true }).click();
   const original = page.getByRole('article', { name: '공급계약 정정' });
   assert.equal(await original.getByRole('link', { name: '원문 열기' }).getAttribute('href'),
     'https://example.org/disclosures/fixture-1');
   await page.goBack();
   await visible(comparison.getByText(revisedId, { exact: true }));
-  await comparison.getByText('종목별 순위 변화와 자료 공백').click();
   await b.getByRole('link', { name: '합성종목 B 장중 근거 열기' }).click();
   await visible(page.getByRole('heading', { name: '합성종목 B 근거' }));
-  await visible(page.getByRole('button', { name: '장중 납품 일정 공시' }));
+  await visible(page.getByRole('button', { name: '장중 납품 일정 공시', exact: true }));
   await page.getByRole('link', { name: '이 종목 AI 상담' }).click();
   await visible(page.getByText(intradayId, { exact: true }));
   await visible(page.getByText('합성종목 B · KRX:000002'));
@@ -297,8 +395,11 @@ try {
   await moveBaseline(revisedId, parkedId);
   try {
     await page.goto(entry + intradayRoute);
+    // Changing disclosure state on the same pinned edition keeps its current read.
+    await page.reload();
     await visible(comparison.getByText('이 범위에서 지정된 장전판을 찾을 수 없습니다.'));
     await visible(page.getByRole('heading', { name: '장중 시장판' }));
+    await page.getByRole('button', { name: /관련 재료/ }).click();
     await visible(page.getByRole('link', { name: /합성종목 B KRX/ }));
     assert.equal(await comparison.getByText('후속 정정', { exact: false }).count(), 0);
     assert.equal((await productApi('/api/v1/market-editions/' + revisedId)).status(), 404);
@@ -389,6 +490,7 @@ try {
   page.on('request', (request) => { if (request.url().includes('/api/') || request.url().endsWith('/healthz')) requested.push(request.method()); });
   await page.goto(entry + '?mode=example');
   await visible(page.getByText('예시 · 합성 자료'));
+  await page.getByRole('button', { name: /관련 재료/ }).click();
   await page.getByRole('link', { name: /미래반도체/ }).click();
   await visible(page.getByRole('heading', { name: '미래반도체 근거' }));
   await page.getByRole('link', { name: '이 종목 AI 상담' }).click();

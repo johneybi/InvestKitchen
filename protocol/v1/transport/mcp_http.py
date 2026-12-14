@@ -34,6 +34,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from protocol.v1.adapters.whisper_excerpt import WhisperExcerptReader
+from protocol.v1.runtime.market_edition_reader import MarketEditionReader
 from protocol.v1.runtime.mentor_history import read_mentor_history
 from protocol.v1.runtime.private_research import PrivateResearchRejected, PrivateResearchService, PrivateResearchStore, SCOPE_FIELD, instant
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore

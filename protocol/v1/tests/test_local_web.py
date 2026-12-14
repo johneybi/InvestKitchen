@@ -27,6 +27,12 @@ FIRST = "10000000-0000-4000-8000-000000000001"
 REVISED = "10000000-0000-4000-8000-000000000002"
 INTRADAY = "10000000-0000-4000-8000-000000000003"
 LATE_CORRECTION = "10000000-0000-4000-8000-000000000005"
+PREVIOUS = "10000000-0000-4000-8000-000000000004"
+STABLE_SUMMARY = (
+    "공급계약 정정은 합성 공시 표본에서 확인됐다. "
+    "전망은 변경된 납품 일정이 이행될 경우에 한해 긍정적으로 볼 수 있다. "
+    "확인 조건: 후속 공시에서 변경 계약기간에 따른 납품 일정의 이행을 확인한다."
+)
 
 
 @pytest.fixture
@@ -85,12 +91,17 @@ def test_committed_selection_and_detail(sample_profile, web_dist):
         assert login(client).status_code == 201
         assert client.get("/healthz").json()["sample"] is True
         latest = client.get(EDITIONS_PATH, params=STREAM).json()
-        assert (latest["kind"], latest["revision"]) == ("intraday", 1)
+        assert (latest["edition_id"], latest["kind"], latest["revision"]) == (INTRADAY, "intraday", 1)
         intraday = client.get(f"{EDITIONS_PATH}/{latest['edition_id']}").json()
         assert intraday["baseline_edition_id"] == REVISED
         assert [candidate["candidate_id"] for candidate in intraday["candidates"]] == ["KRX:000002", "KRX:000001"]
         assert intraday["candidates"][1]["evidence_gap"] == "장중 거래대금 수신 지연 · 수치 미확인"
         assert intraday["sources"][2]["known_at"] == "2026-11-20T11:15:00+09:00"
+        assert [source["url"] for source in intraday["sources"]] == [
+            "https://example.org/disclosures/fixture-1",
+            "https://example.org/disclosures/fixture-2",
+            "https://example.org/disclosures/fixture-3",
+        ]
         assert intraday["source_cutoff_at"] == "2026-11-20T11:30:00+09:00"
         assert intraday["published_at"] == "2026-11-20T11:34:00+09:00"
         assert intraday["accepted_at"]
@@ -98,12 +109,54 @@ def test_committed_selection_and_detail(sample_profile, web_dist):
         assert (preopen["edition_id"], preopen["revision"]) == (LATE_CORRECTION, 3)
         first = client.get(f"{EDITIONS_PATH}/{FIRST}").json()
         corrected = client.get(f"{EDITIONS_PATH}/{REVISED}").json()
+        assert (corrected["edition_id"], corrected["revision"], corrected["title"]) == (
+            REVISED, 2, "장전 시장판 · 정정"
+        )
         assert len(first["candidates"]) == 1
-        assert corrected["candidates"][1]["candidate_id"] == "KRX:000002"
-        assert corrected["candidates"][1]["evidence"][0]["source_ids"] == [corrected["sources"][0]["source_id"]]
+        assert corrected["candidate_count"] == 2
+        assert [candidate["candidate_id"] for candidate in corrected["candidates"]] == [
+            "KRX:000001", "KRX:000002"
+        ]
+        assert corrected["summary"] == STABLE_SUMMARY
+        assert "전망" in corrected["summary"] and "확인" in corrected["summary"]
+        assert corrected["themes"] == ["공급계약"]
+        assert corrected["candidates"][0]["reason"] == "단기 확인: 다음 공시에서 변경 계약기간에 따른 납품 일정 이행을 살핀다."
+        assert corrected["candidates"][0]["recheck"] == "단기 확인: 다음 공시에서 납품 일정 이행 확인"
+        assert corrected["candidates"][0]["evidence"][0] == {
+            "type": "fact", "text": "정정 공시에서 계약 기간 연장을 확인했다.",
+            "source_ids": [corrected["sources"][0]["source_id"]],
+        }
+        assert corrected["candidates"][1]["reason"] == "중장기 확인: 변경 계약의 이행이 분기 매출과 수익성에 기여하는지 살핀다."
+        assert corrected["candidates"][1]["recheck"] == "중장기 확인: 분기 실적에서 계약 이행과 매출·수익성 기여 확인"
+        assert corrected["candidates"][1]["evidence"][0] == {
+            "type": "fact", "text": "공급계약의 기간이 정정됐다.",
+            "source_ids": [corrected["sources"][0]["source_id"]],
+        }
         assert corrected["sources"][0]["url"] == "https://example.org/disclosures/fixture-1"
+        assert corrected["sources"][0]["title"] == "공급계약 정정"
+        assert (first["edition_id"], first["title"]) == (FIRST, "장전 시장판")
+        late = client.get(f"{EDITIONS_PATH}/{LATE_CORRECTION}").json()
+        assert late["edition_id"] == LATE_CORRECTION
+        assert late["title"] == "장전 시장판 · 후속 정정"
+        assert late["candidate_count"] == 2
+        assert [candidate["candidate_id"] for candidate in late["candidates"]] == [
+            "KRX:000002", "KRX:000001"
+        ]
         previous = client.get(EDITIONS_PATH, params={**STREAM, "trade_date": "2026-11-19"}).json()
-        assert (previous["trade_date"], previous["revision"]) == ("2026-11-19", 1)
+        assert (previous["edition_id"], previous["trade_date"], previous["revision"]) == (
+            PREVIOUS, "2026-11-19", 1
+        )
+        previous_detail = client.get(f"{EDITIONS_PATH}/{PREVIOUS}").json()
+        assert (previous_detail["edition_id"], previous_detail["title"]) == (
+            PREVIOUS, "11월 19일 장전 시장판"
+        )
+        assert previous_detail["candidate_count"] == 0
+        assert previous_detail["candidates"] == []
+        assert previous_detail["summary"] == corrected["summary"] == STABLE_SUMMARY
+        assert previous_detail["themes"] == corrected["themes"] == ["공급계약"]
+        assert [(source["title"], source["url"]) for source in previous_detail["sources"]] == [
+            ("공급계약 정정", "https://example.org/disclosures/fixture-1")
+        ]
         assert client.get(EDITIONS_PATH, params={**STREAM, "trade_date": "2026-11-18"}).json()["status"] == "not_published"
         assert client.get(EDITIONS_PATH, params={**STREAM, "kind": "close"}).status_code == 400
         assert client.get(EDITIONS_PATH, params={**STREAM, "trade_date": "2026-02-30"}).status_code == 400

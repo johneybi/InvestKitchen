@@ -19,7 +19,12 @@ def seed_sample_editions(store, *, scope):
 
     revised = variant(2, "장전 시장판 · 정정")
     revised["parent_edition_id"] = original["edition_id"]
-    revised["report"]["summary"] = "공급계약 기간과 정정 공시의 근거를 확인한다."
+    market_summary = (
+        "공급계약 정정은 합성 공시 표본에서 확인됐다. "
+        "전망은 변경된 납품 일정이 이행될 경우에 한해 긍정적으로 볼 수 있다. "
+        "확인 조건: 후속 공시에서 변경 계약기간에 따른 납품 일정의 이행을 확인한다."
+    )
+    revised["report"]["summary"] = market_summary
     revised["report"]["candidates"].append({
         "candidate_id": "KRX:000002", "name": "합성종목 B", "status": "watch",
         "reason": "정정 공시의 납품 일정 확인이 필요하다.", "recheck": "다음 공시 시각",
@@ -65,9 +70,21 @@ def seed_sample_editions(store, *, scope):
 
     earlier = variant(4, "11월 19일 장전 시장판")
     earlier["trade_date"] = "2026-11-19"
+    earlier["report"]["candidates"] = []
+    earlier["report"]["summary"] = market_summary
+    earlier["report"]["themes"] = deepcopy(revised["report"]["themes"])
     for record, field in ((earlier, "source_cutoff_at"), (earlier, "published_at"),
                           (earlier["snapshot"]["sources"][0], "known_at")):
         record[field] = record[field].replace(original["trade_date"], earlier["trade_date"])
+
+    revised["report"]["candidates"][0].update(
+        reason="단기 확인: 다음 공시에서 변경 계약기간에 따른 납품 일정 이행을 살핀다.",
+        recheck="단기 확인: 다음 공시에서 납품 일정 이행 확인",
+    )
+    revised["report"]["candidates"][1].update(
+        reason="중장기 확인: 변경 계약의 이행이 분기 매출과 수익성에 기여하는지 살핀다.",
+        recheck="중장기 확인: 분기 실적에서 계약 이행과 매출·수익성 기여 확인",
+    )
 
     def authorize(kind):
         return {"scope_id": scope, "publisher_id": "windows-web-synthetic", "kind": kind}
