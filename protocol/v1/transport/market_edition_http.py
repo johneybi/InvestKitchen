@@ -52,4 +52,16 @@ def local_market_edition_routes(database, local_session):
             return JSONResponse({"error": "unavailable"}, status_code=503)
         return JSONResponse(result)
 
-    return [Route(EDITIONS_PATH, lookup), Route(DETAIL_PATH, detail)]
+    async def original(request):
+        _, grant = await local_session.identity(request)
+        scope, edition_id = grant.market_edition_scope_id, request.path_params["edition_id"]
+        if scope is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        if not EDITION_ID.fullmatch(edition_id):
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        reader = MarketEditionReader(database, scope_id=scope, allow_intraday=True)
+        result = await anyio.to_thread.run_sync(lambda: reader.get_original_report(edition_id=edition_id))
+        status = {"ok": 200, "not_found": 404, "unavailable": 503}[result["status"]]
+        return JSONResponse(result, status_code=status)
+
+    return [Route(EDITIONS_PATH, lookup), Route(DETAIL_PATH, detail), Route(DETAIL_PATH + "/original", original)]

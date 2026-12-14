@@ -11,7 +11,7 @@ import sqlite3
 PAGE_BYTES = 32 * 1024
 EDITION_KINDS = ("preopen", "intraday")
 EDITION_FIELDS = ("edition_id", "market", "trade_date", "kind")
-EDITION_COLUMNS = "edition_id, market, trade_date, kind, revision, publisher_id, accepted_at, payload"
+EDITION_COLUMNS = "edition_id, market, trade_date, kind, revision, publisher_id, accepted_at, payload_sha256, payload"
 CANDIDATE_FIELDS = ("candidate_id", "name", "status", "reason", "recheck")
 SOURCE_FIELDS = ("source_id", "publisher", "title", "known_at", "excerpt", "url", "document_ref")
 EDITION_TOOLS = {"get_market_edition", "get_market_candidate_evidence"}
@@ -270,6 +270,18 @@ class MarketEditionReader:
                 "sources": [{key: source[key] for key in SOURCE_FIELDS if key in source}
                             for source in payload["snapshot"]["sources"]],
             }
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return {"status": "unavailable"}
+
+    def get_original_report(self, *, edition_id: str) -> dict:
+        """Return the original report text and fingerprint for one committed edition."""
+        try:
+            found = self._read(edition_id=edition_id)
+            if found is None:
+                return {"status": "not_found"}
+            row, payload, _ = found
+            return {"status": "ok", **_fields(row, ("edition_id", "revision", "payload_sha256")),
+                    "body_markdown": payload["report"]["body_markdown"]}
         except (sqlite3.Error, ValueError, TypeError, KeyError):
             return {"status": "unavailable"}
 

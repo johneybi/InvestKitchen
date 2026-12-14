@@ -1,4 +1,5 @@
 anyio>=4.9,<5
+cryptography>=45,<51
 jsonschema>=4.20,<5
 pydantic>=2.11,<3
 rfc3339-validator==0.1.4
