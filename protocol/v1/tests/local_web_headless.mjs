@@ -28,6 +28,7 @@ const parkedId = prefix + '9';
 const errors = [];
 let server;
 let browser;
+let denyProxy;
 
 function run(args, input = '') {
   const child = spawn(python, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
@@ -184,7 +185,14 @@ try {
   }
 
   await start(join(scratch, 'empty'));
-  browser = await chromium.launch({ channel: 'msedge', headless: true });
+  denyProxy = createServer(socket => socket.destroy());
+  await new Promise((resolve, reject) => denyProxy.listen(0, '127.0.0.1', resolve).on('error', reject));
+  browser = await chromium.launch({ channel: 'msedge', headless: true, args: [
+    '--disable-background-networking', '--disable-component-update', '--disable-sync',
+    `--proxy-server=http://127.0.0.1:${denyProxy.address().port}`, '--proxy-bypass-list=127.0.0.1',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+  ] });
   const empty = await browser.newContext();
   const emptyPage = await empty.newPage();
   await emptyPage.goto(entry);
@@ -497,11 +505,26 @@ try {
   await visible(page.getByText('미래반도체 · KRX:EX0002'));
   await page.goBack();
   await visible(page.getByRole('heading', { name: '미래반도체 근거' }));
+  for (const [menu, link, badge] of [
+    ['내 계좌', '합성 계좌로 대화', '합성 수동 계좌'],
+    ['리서치', '합성 가설 1판으로 대화', '합성 공급계약 가설 · 1판'],
+    ['지식', '합성 원문 구간으로 대화', '합성 공급계약 공시'],
+  ]) {
+    await page.getByRole('link', { name: menu, exact: true }).click();
+    await page.getByRole('link', { name: link, exact: true }).click();
+    await visible(page.getByText(badge, { exact: true }));
+    await page.getByLabel('질문 초안').fill('문맥 해제 전에 작성한 예시');
+    await page.getByRole('link', { name: '문맥 해제', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === '');
+    await page.getByText(badge, { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(await page.getByText(badge, { exact: true }).count(), 0);
+  }
   assert.deepEqual(requested, []);
   assert.deepEqual(errors, []);
   console.log('PASS example isolation and route restoration');
 } finally {
   await browser?.close();
+  if (denyProxy) await closeListener(denyProxy);
   await stopServer();
   if (dirname(await realpath(scratch)) === temp) await rm(scratch, { recursive: true, force: true });
 }

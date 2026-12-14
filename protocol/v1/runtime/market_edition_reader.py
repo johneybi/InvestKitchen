@@ -11,7 +11,7 @@ import sqlite3
 PAGE_BYTES = 32 * 1024
 EDITION_KINDS = ("preopen", "intraday")
 EDITION_FIELDS = ("edition_id", "market", "trade_date", "kind")
-EDITION_COLUMNS = "edition_id, market, trade_date, kind, revision, publisher_id, accepted_at, payload_sha256, payload"
+EDITION_COLUMNS = "edition_id, market, trade_date, kind, revision, publisher_id, accepted_at, payload"
 CANDIDATE_FIELDS = ("candidate_id", "name", "status", "reason", "recheck")
 SOURCE_FIELDS = ("source_id", "publisher", "title", "known_at", "excerpt", "url", "document_ref")
 EDITION_TOOLS = {"get_market_edition", "get_market_candidate_evidence"}
@@ -123,8 +123,9 @@ class MarketEditionReader:
         self._uri = database.resolve().as_uri() + "?mode=ro"
         self._viewer = viewer_editions_url.rstrip("/") if viewer_editions_url else None
 
-    def _find(self, db, *, edition_id=None, stream=None):
-        query = f"SELECT {EDITION_COLUMNS} FROM editions WHERE scope_id = ? AND market = 'KR'"
+    def _find(self, db, *, edition_id=None, stream=None, include_hash=False):
+        columns = EDITION_COLUMNS + (", payload_sha256" if include_hash else "")
+        query = f"SELECT {columns} FROM editions WHERE scope_id = ? AND market = 'KR'"
         if stream is None:
             kind_parameters = ", ".join("?" for _ in self._kinds)
             query += f" AND edition_id = ? AND kind IN ({kind_parameters})"
@@ -142,12 +143,12 @@ class MarketEditionReader:
             raise ValueError("stored edition identifiers disagree")
         return row, payload
 
-    def _read(self, *, edition_id=None, stream=None, comparison_trade_date=None):
+    def _read(self, *, edition_id=None, stream=None, comparison_trade_date=None, include_hash=False):
         with closing(sqlite3.connect(self._uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             if comparison_trade_date is not None:
                 db.execute("BEGIN")
-            found = self._find(db, edition_id=edition_id, stream=stream)
+            found = self._find(db, edition_id=edition_id, stream=stream, include_hash=include_hash)
             if found is None:
                 return None
             row, payload = found
@@ -276,7 +277,7 @@ class MarketEditionReader:
     def get_original_report(self, *, edition_id: str) -> dict:
         """Return the original report text and fingerprint for one committed edition."""
         try:
-            found = self._read(edition_id=edition_id)
+            found = self._read(edition_id=edition_id, include_hash=True)
             if found is None:
                 return {"status": "not_found"}
             row, payload, _ = found

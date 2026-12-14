@@ -28,6 +28,22 @@ $WebProfile = Join-Path $env:LOCALAPPDATA 'InvestKitchen-Web-Comparison-Sample'
 5. **2026-11-19 → 최신**을 선택해 전날 장전판을 확인한다. **2026-11-18**에는 미발행, **마감**에는 자료 제공 상태가 표시된다.
 6. **설정 → 세션 갱신 → 로그아웃**을 실행한다. 뒤로 가거나 같은 제품 창의 다른 탭을 확인하면 잠긴 상태로 돌아간다.
 
+## 빈 프로필에서 처음 저장하기
+
+- **오늘 → 첫 시장판 가져오기**에서 등록된 발행자의 서명 파일을 검토한다. 승인 뒤 **해당 거래일 최신판 열기**로 같은 날짜의 최신판을 보고 **발행 원문 읽기**로 원문을 확인한다. 미발행 거래일에는 거래일을 표시한다.
+- **내 계좌**에서 처음 관측한 보유·현금 행을 입력하고 적용할 행을 골라 승인한다. 비워 둔 잔고는 미확인으로 남는다. 이후 기존 행을 갱신할 때 새 관측값과 선택 상태를 확인한다. 승인 응답을 잃으면 **저장 결과 확인**을 눌러 이미 저장된 결과를 조회한다.
+- **지식**에 원문을 붙여넣고 인용할 구간을 지정한다. 원문을 승인한 뒤 **리서치**에서 출처를 고정한 가설을 승인한다. **새 판 작성**으로 두 번째 판을 저장하고 두 판의 주장·확인 조건·원문 좌표를 비교한다.
+- 후보 상세나 통합 검색 결과에서 **관심에 추가**를 선택한다. 종목을 테마에 연결해 관리하고, 검색 결과에서 시장과 종목 식별자를 함께 확인한다.
+
+신규 프로필은 첫 수동 계좌를 등록할 수 있는 범위를 로컬 초기화에서 부여한다. 기존 읽기 프로필은 기존 저장 위치에서 열 수 있다. 첫 쓰기 경로 시험에는 `--sample` 없이 새 프로필을 만든다.
+
+발행자는 Ed25519 개인 키로 시장판 JSON의 정확한 바이트에 서명한다. `--scope`는 수신 프로필에 허용된 범위와 같아야 한다. 로컬 관리자는 앱을 종료한 상태에서 별도 경로로 확인한 공개 키를 등록한다. 공개 키 파일에는 32바이트 키를 64자리 소문자 16진수로 기록한다.
+
+```powershell
+& $WebPython -m protocol.v1.deployment.sign_market_edition --scope web-local --publisher '<발행자 ID>' --private-key '<발행자 PEM>' --edition '<시장판 JSON>' --out '<서명 파일 JSON>'
+& $WebPython -m protocol.v1.deployment.local_web register-publisher --profile $WebProfile --scope web-local --publisher '<발행자 ID>' --public-key '<공개 키 파일>' --kind preopen
+```
+
 ## 자동 검증
 
 - Windows Python 네이티브 Uvicorn과 격리된 Edge 헤드리스에서 합성 장전 개정·이전 거래일·장중·고정 기준판·미발행·조회 지연, 후보 근거와 출처, 상담 문맥 및 브라우저 복귀를 시험한다. 빈 프로필, 충돌 포트, 프로필 중복 실행, 서버 단절·재연결, 로그인 실패·갱신·로그아웃·다른 읽기 범위를 포함한다.
@@ -41,9 +57,10 @@ $WebProfile = Join-Path $env:LOCALAPPDATA 'InvestKitchen-Web-Comparison-Sample'
 npm.cmd install --prefix dist/windows-web-browser --no-save playwright-core
 $PlaywrightEntry = '.\dist\windows-web-browser\node_modules\playwright-core\index.mjs'
 node protocol/v1/tests/local_web_headless.mjs $WebPython C:\path\to\invest-analyst\apps\web\dist $PlaywrightEntry
+node protocol/v1/tests/web_stage1_headless.mjs $WebPython C:\path\to\invest-analyst\apps\web\dist $PlaywrightEntry
 ```
 
-자동 시험은 합성 자료 기준이다. 실제 자료 연결과 사용자 인수는 미실시다. 리서치·계좌·지식 데이터, 모델 전송, 서명 발행 및 원격 배포는 후속 범위다.
+웹 1 시험은 임시 프로필에서 합성 서명, 관심 목록, 수동 잔고, 직접 입력 원문과 가설 판본을 사용하고 외부 연결을 차단한다. 실제 자료 연결과 3~5일 사용자 인수는 별도다.
 
 ## 개발 하네스
 
