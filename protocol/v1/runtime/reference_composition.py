@@ -1339,6 +1339,7 @@ def build_reference_gateway(
                 personal_store,
                 str(payload.get("query") or ""),
                 limit=int(payload.get("limit", 20)),
+                filters=payload.get("filters"),
                 native_knowledge=native_knowledge,
             ),
         })
@@ -1353,6 +1354,7 @@ def build_reference_gateway(
                 None,
                 str(payload.get("query") or ""),
                 limit=int(payload.get("limit", 20)),
+                filters=payload.get("filters"),
                 native_knowledge=native_knowledge,
             ),
         })

@@ -69,6 +69,8 @@ def test_mentor_paste_through_http_approval_and_independent_comparison(setup, si
     _approve(client, review)
     result = _apply(client, headers, review)
     assert result["status"] == "applied" and result["read_back"]["matches"]
+    journal = NativeKnowledgeStore(tmp_path / "native-write")
+    original_cutoff = journal.read_journal()[-1]["committed_at"]["value"]
 
     duplicate = _preview(client, headers, text=original_body.replace("\n", "\r\n") + "\r\n")
     assert duplicate == {"status": "no_changes", "reason": "source_already_registered",
@@ -85,12 +87,26 @@ def test_mentor_paste_through_http_approval_and_independent_comparison(setup, si
     resource = _config(["knowledge.read"])
     resource = resource.model_copy(update={"grants": resource.grants[:1]})
     read_app = create_http_app(read_gateway, JWTTokenVerifier(resource, _jwks(signing_key)))
+    search_args = {"query": "냉", "limit": 1, "filters": {
+        "subject_ref": "액침냉각", "as_of": original_cutoff, "from": "2026-11-21", "to": "2026-11-21",
+        "applicability_status": "conditional",
+    }}
     with TestClient(read_app, base_url="https://mcp.example.test") as reader:
-        hit, = _search(reader, read_headers, "가상냉각 가상열 액침냉각")
+        response = _call(reader, read_headers, "search_knowledge", search_args)["structuredContent"]
+        assert response["data"]["matched_count"] == 1 and not response["data"]["truncated"]
+        assert response["data"]["generation_id"] == review["generation_id"]
+        assert response["provenance"][0]["source_id"] == review["generation_id"]
+        hit, = response["data"]["results"]
         assert hit["claim_id"] == old_id and hit["registration_state"] == "canonical"
         assert hit["evidence"] == candidate["evidence"]
         assert hit["effective_at"] == extract["effective_at"]
         assert hit["conditions"] == extract["conditions"]
+        missing_subject = {**search_args, "filters": {**search_args["filters"], "subject_ref": "합성 불일치"}}
+        assert _call(reader, read_headers, "search_knowledge", missing_subject)["structuredContent"]["data"]["results"] == []
+        legacy = reader.post("/mcp", headers={**read_headers, "MCP-Protocol-Version": "2025-11-25"},
+                             json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": "search_knowledge", "arguments": search_args}})
+        assert legacy.json()["result"]["structuredContent"]["data"] == response["data"]
 
         correction = "가상냉각과 가상열은 납품이 확인되면 비교한다. 납품이 지연되면 재검토한다."
         corrected = _preview(client, headers, text=f"정정 · 모의 멘토 · 2026-11-22\n{correction}",
@@ -106,6 +122,14 @@ def test_mentor_paste_through_http_approval_and_independent_comparison(setup, si
         assert _search(reader, read_headers, "액침냉각")[0]["claim_id"] == old_id
         _approve(client, corrected)
         assert _apply(client, headers, corrected)["read_back"]["matches"]
+        restored = _call(reader, read_headers, "search_knowledge", search_args)["structuredContent"]
+        assert restored["data"] == response["data"] and restored["provenance"] == response["provenance"]
+        after_args = {**search_args, "filters": {
+            "as_of": journal.read_journal()[-1]["committed_at"]["value"], "subject_ref": "액침냉각",
+        }}
+        after = _call(reader, read_headers, "search_knowledge", after_args)["structuredContent"]["data"]
+        assert after["results"][0]["supersedes_claim_id"] == old_id
+        assert after["generation_id"] == corrected["generation_id"]
         latest, = _search(reader, read_headers, "액침냉각")
         assert latest["statement"] == correction
         assert latest["conditions"] == ["납품이 확인되면"]
@@ -122,6 +146,13 @@ def test_mentor_paste_through_http_approval_and_independent_comparison(setup, si
         assert conflict["status"] == "needs_review" and "approval_url" not in conflict
         current = _call(reader, read_headers, "get_current_knowledge", {})["structuredContent"]["data"]
         assert current["generation"]["generation_id"] == corrected["generation_id"]
+
+    no_knowledge = _config(["system.capabilities.read"])
+    no_knowledge = no_knowledge.model_copy(update={"grants": no_knowledge.grants[:1]})
+    denied_app = create_http_app(read_gateway, JWTTokenVerifier(no_knowledge, _jwks(signing_key)))
+    with TestClient(denied_app, base_url="https://mcp.example.test") as reader:
+        denied = _call(reader, read_headers, "search_knowledge", search_args)
+        assert denied["isError"] and "structuredContent" not in denied
 
 
 def test_absent_source_or_ungrounded_extraction_never_stages_a_write(setup):
@@ -140,7 +171,10 @@ def test_absent_source_or_ungrounded_extraction_never_stages_a_write(setup):
     }])
     assert result["issues"][0]["reason"] == "conditions_must_quote_the_candidate_excerpt"
     assert not writes.pending
-    assert _search(client, headers, "가상업종") == []
+    lookup = _call(client, headers, "search_knowledge", {
+        "query": "가상업종", "filters": {"subject_ref": "가상업종", "as_of": "2099-01-01"},
+    })["structuredContent"]
+    assert lookup["data"]["results"] == [] and not lookup["data"]["truncated"]
 
 
 def test_raw_only_http_paste_uses_existing_stale_preview_guard(setup):

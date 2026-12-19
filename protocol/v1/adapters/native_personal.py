@@ -4,6 +4,9 @@ import copy
 from typing import Any
 
 from protocol.v1.adapters.common import ADAPTER_VERSION, result_envelope, timepoint
+from protocol.v1.runtime.knowledge_search import (
+    KnowledgeSearchFilters, period_coverage_gaps, search_coverage_gap, search_text,
+)
 from protocol.v1.runtime.knowledge_source_evidence import SOURCE_EXCERPT, source_excerpt
 from protocol.v1.runtime.native_knowledge_store import NativeKnowledgeStore
 from protocol.v1.runtime.personal_data_store import PersonalDataStore
@@ -130,14 +133,17 @@ def search_knowledge(
     query: str,
     *,
     limit: int = 20,
+    filters: dict[str, str] | None = None,
     native_knowledge: NativeKnowledgeStore | None = None,
 ) -> dict[str, Any]:
     if limit < 1 or limit > 50:
         raise ValueError("limit must be between 1 and 50")
-    terms = [term.casefold() for term in query.split() if term.strip()]
-    baseline = store.knowledge_projection() if store is not None else {"claims": [], "evidence": []}
-    overlay = native_knowledge.overlay() if native_knowledge is not None else None
-    if store is None and overlay is None:
+    scope = KnowledgeSearchFilters.parse(filters)
+    terms = search_text(query).split()
+    cutoff = scope.as_of
+    baseline = store.knowledge_projection() if store is not None and cutoff is None else {}
+    overlay = native_knowledge.overlay(as_of=cutoff) if native_knowledge is not None else None
+    if store is None and overlay is None and (cutoff is None or native_knowledge is None):
         raise ValueError("knowledge store is unavailable")
     by_claim = {
         str(row.get("claim_id")): dict(row)
@@ -161,13 +167,14 @@ def search_knowledge(
     )
     ranked: list[tuple[int, str, dict[str, Any]]] = []
     if exact_match:
-        ranked.append((1, "", exact))
+        if scope.matches(exact):
+            ranked.append((1, "", exact))
     else:
         for row in by_claim.values():
-            if row.get("registration_state") != "canonical":
+            if row.get("registration_state") != "canonical" or not scope.matches(row):
                 continue
             sources = [source_evidence[ref]["source"] for ref in row.get("evidence_refs", []) if ref in source_evidence]
-            searchable = " ".join([
+            searchable = search_text(" ".join([
                 str(row.get("statement") or ""),
                 " ".join(str(value) for value in row.get("subject_refs") or []),
                 str(row.get("speaker") or ""),
@@ -175,7 +182,7 @@ def search_knowledge(
                 str(row.get("stance") or ""),
                 *(str(source.get(field) or "") for source in sources
                   for field in ("provider_or_publisher", "url_or_external_id", "document_id")),
-            ]).casefold()
+            ]))
             score = sum(searchable.count(term) for term in terms) if terms else 1
             if score > 0:
                 effective = row.get("effective_at") if isinstance(row.get("effective_at"), dict) else {}
@@ -188,22 +195,49 @@ def search_knowledge(
         if prior is not None and prior.get("registration_state") == "superseded":
             result["prior_revision"] = _knowledge_search_hit(prior, source_evidence)
         results.append({**result, "match_score": score})
-    current = _current_knowledge_from_overlay(store, overlay, 1)
-    generation = ((current.get("data") or {}).get("generation") or {}) if isinstance(current.get("data"), dict) else {}
+    gaps = period_coverage_gaps(scope)
+    producer = "investkitchen.native.knowledge" if overlay is not None or (
+        cutoff is not None and native_knowledge is not None
+    ) else "trademind.native.personal-data"
+    if cutoff is None:
+        current = _current_knowledge_from_overlay(store, overlay, 1)
+        generation = (current.get("data") or {}).get("generation") or {}
+        provenance = list(current.get("provenance") or [])
+    else:
+        gaps.append(search_coverage_gap(
+            "knowledge_historical_scope",
+            "Historical search uses journaled approvals and evidence available by the cutoff, within known time precision.",
+        ))
+        if store is not None:
+            gaps.append(search_coverage_gap(
+                "knowledge_baseline_history_unavailable",
+                "The migrated Knowledge snapshot has no revision history for historical search.",
+            ))
+        generation = (overlay or {}).get("knowledge_generation", {})
+        provenance = [{
+            "source_type": "native_knowledge_journal",
+            "source_id": generation["generation_id"],
+            "producer": "investkitchen.native.knowledge",
+            "producer_version": ADAPTER_VERSION,
+        }] if generation else []
     return result_envelope(
         capability="knowledge.search",
-        producer="investkitchen.native.knowledge" if overlay is not None else "trademind.native.personal-data",
-        status="ok",
+        producer=producer,
+        status="partial" if gaps else "ok",
         data={
             "query": query,
             "result_count": len(results),
+            "matched_count": len(ranked),
+            "truncated": len(ranked) > limit,
             "results": results,
             "generation_id": generation.get("generation_id"),
         },
         authority="knowledge_claim",
         freshness="local",
         source_mode="local_store",
-        provenance=list(current.get("provenance") or []),
+        provenance=provenance,
+        warnings=[gap["reason"] for gap in gaps],
+        gaps=gaps,
         permissions_used=["knowledge.read"],
     )
 
