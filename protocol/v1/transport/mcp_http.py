@@ -20,12 +20,14 @@ import anyio
 import uvicorn
 from mcp.server import Server
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.auth.routes import cors_middleware
+from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
+from mcp.server.auth.routes import build_resource_metadata_url, cors_middleware
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
 from pydantic import AnyHttpUrl
 from starlette.datastructures import MutableHeaders
+from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
@@ -45,6 +47,40 @@ from protocol.v1.transport.mcp_confirmed_writes import (
     APPLY_TOOLS, DIRECT_WRITE_TOOLS, UPDATE_TOOLS, WRITE_SCOPE, ConfirmedWriteConfig, ConfirmedWriteSurface,
 )
 from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, PREVIEW_DRAFT
+
+
+MARKET_EDITION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
+    resource = surface.config
+    metadata_url = build_resource_metadata_url(AnyHttpUrl(resource.resource_url))
+
+    def read_edition(edition_id: str, scope_id: str) -> dict:
+        reader = MarketEditionReader(database, scope_id=scope_id)
+        return reader.get_market_edition_detail(edition_id=edition_id)
+
+    async def get_edition(request):
+        try:
+            grant = surface.grant(get_access_token())
+        except ReadSurfaceError:
+            return JSONResponse({"error": "invalid_token"}, status_code=401,
+                                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
+        if grant.market_edition_scope_id is None:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        edition_id = request.path_params["edition_id"]
+        if MARKET_EDITION_ID.fullmatch(edition_id) is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        result = await anyio.to_thread.run_sync(read_edition, edition_id, grant.market_edition_scope_id)
+        if result["status"] == "not_found":
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        if result["status"] != "ok":
+            return JSONResponse({"error": "unavailable"}, status_code=503)
+        return JSONResponse(result)
+
+    return Route("/api/v1/market-editions/{edition_id}", get_edition, methods=["GET"],
+                 middleware=[Middleware(RequireAuthMiddleware, required_scopes=list(resource.required_scopes),
+                                        resource_metadata_url=metadata_url)])
 
 
 class NoStoreMiddleware:
@@ -256,6 +292,8 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         if getattr(route, "path", None) == metadata_path else route
         for route in app.routes
     ]
+    if surface.market_edition_database is not None:
+        app.router.routes.append(_market_edition_route(surface, surface.market_edition_database))
     if writes is not None:
         app.router.routes.extend(writes.routes())
     # Authenticated reads and errors must not be cached by an ingress proxy.
@@ -295,7 +333,7 @@ def main() -> int:
     parser.add_argument("--tunnel-draft-config", type=Path, help="Private operator/account bindings from the stdio tunnel")
     parser.add_argument("--tunnel-draft-review-root", type=Path, help="Shared private tunnel review directory for browser approvals")
     parser.add_argument("--market-edition-database", type=Path,
-                        help="Existing market edition SQLite database for OAuth grant-scoped read-only queries")
+                        help="Existing market edition SQLite database for grant-scoped MCP and HTTP JSON reads")
     parser.add_argument("--plan-verification-root", type=Path)
     parser.add_argument("--plan-verification-id", help="Optional verification: namespace backed by a separate synthetic Plan store")
     parser.add_argument("--historical-decision-root", type=Path)
