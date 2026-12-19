@@ -8,11 +8,15 @@ import hmac
 import secrets
 import threading
 import time
+from typing import Literal
+
+from pydantic import Field, model_validator
 
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore, ThesisError, digest, token_matches
 from protocol.v1.security.oauth_resource import (
     MARKET_EDITION_READ_PERMISSION, MENTOR_HISTORY_READ_PERMISSION, METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION,
-    ReadGrant, THESIS_ACCOUNT_WRITE_PERMISSION, THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION,
+    ReadGrant, ReadPermission, StrategyDraftAccountScope, THESIS_ACCOUNT_WRITE_PERMISSION, THESIS_READ_PERMISSION,
+    THESIS_WRITE_PERMISSION,
 )
 
 CLIENT_ID = "investkitchen-local"
@@ -20,9 +24,23 @@ OWNER_PERMISSIONS = (
     MARKET_EDITION_READ_PERMISSION, THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION,
     "knowledge.read", MENTOR_HISTORY_READ_PERMISSION, METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION,
 )
-LOCAL_PERMISSIONS = {*OWNER_PERMISSIONS, THESIS_ACCOUNT_WRITE_PERMISSION}
+LOCAL_PERMISSIONS = {*OWNER_PERMISSIONS, THESIS_ACCOUNT_WRITE_PERMISSION, "portfolio.read", "portfolio.update"}
 IDLE_SECONDS = 900
 MAX_SECONDS = 8 * 60 * 60
+
+
+class LocalGrant(ReadGrant):
+    permissions: tuple[ReadPermission | Literal["portfolio.update"], ...] = Field(min_length=1)
+    portfolio_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
+
+    @model_validator(mode="after")
+    def valid_local_portfolio_scope(self):
+        scope = self.portfolio_account_scope
+        can_read = "portfolio.read" in self.permissions
+        if (bool(scope) != can_read or len(set(scope)) != len(scope)
+                or ("portfolio.update" in self.permissions and not can_read)):
+            raise ValueError("Local Portfolio access requires explicit account pairs and read permission")
+        return self
 
 
 def read_grants(rows):
@@ -32,7 +50,7 @@ def read_grants(rows):
     for row in rows:
         if not isinstance(row, dict) or "client_id" in row:
             raise ValueError("Local grants have a fixed client ID")
-        grant = ReadGrant.model_validate({**row, "client_id": CLIENT_ID})
+        grant = LocalGrant.model_validate({**row, "client_id": CLIENT_ID})
         if (not 1 <= len(grant.subject) <= 128 or grant.subject != grant.subject.strip()
                 or grant.subject in grants or not set(grant.permissions) <= LOCAL_PERMISSIONS
                 or grant.portfolio_scope
@@ -44,6 +62,13 @@ def read_grants(rows):
 
 def password_hash(password, salt):
     return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**15, r=8, p=3, maxmem=64 * 1024**2)
+
+
+def grant_digest(grant):
+    data = grant.model_dump(mode="json")
+    if not data.get("portfolio_account_scope"):
+        data.pop("portfolio_account_scope", None)
+    return digest(data)
 
 
 class LocalResearchSessions(ResearchThesisStore):
@@ -117,7 +142,7 @@ class LocalResearchSessions(ResearchThesisStore):
             db.execute("INSERT INTO thesis_sessions VALUES (?, ?, ?, ?, ?, ?)",
                        (key, subject, CLIENT_ID, grant.research_thesis_scope_id or "", csrf, now + IDLE_SECONDS))
             db.execute("INSERT INTO local_research_sessions VALUES (?, ?, ?)",
-                       (key, digest(grant.model_dump(mode="json")), now + MAX_SECONDS))
+                       (key, grant_digest(grant), now + MAX_SECONDS))
             return token, self._identity(db, token)
 
     def _identity(self, db, token):
@@ -126,7 +151,7 @@ class LocalResearchSessions(ResearchThesisStore):
                           (session["session_key"],)).fetchone()
         grant = self.grants.get(session["subject"])
         if (meta is None or meta["absolute_expiry"] <= self.clock() or grant is None
-                or not token_matches(meta["grant_digest"], digest(grant.model_dump(mode="json")))):
+                or not token_matches(meta["grant_digest"], grant_digest(grant))):
             raise ThesisError(401, "session_required")
         return {**session, "absolute_expiry": meta["absolute_expiry"]}, grant
 

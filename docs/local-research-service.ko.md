@@ -52,7 +52,19 @@ wsl.exe -d Ubuntu --cd /path/to/InvestKitchen --exec sh -c 'exec "$HOME/.local/s
 
 미리보기에는 만료 시각이 있으며 정상 유효 시간은 최대 5분이다. 브라우저의 승인 버튼이 `action=approve`, `csrf`, `content_hash`를 해당 검토 URL로 보낸다. 미리보기만 받은 상태에서는 자료가 저장되지 않는다. 사용자가 검토 화면에서 승인한 뒤 정확한 판본 번호로 다시 읽는다. 응답을 잃으면 재조회하고, 기준판 또는 내용 해시 충돌로 409가 오면 다시 미리본다. 읽기 권한이 부족하면 403, 다른 범위의 판·가설·계좌·검토 주소는 404다.
 
-기본 소유자는 T29 읽기, T31 본문 읽기·승인 저장, 멘토 읽기, 분석법 읽기·승인 저장을 부여받는다. 사용자·권한은 중지한 뒤 `config/profile.json`의 `grants`에서 관리한다. 다른 사용자를 추가할 때는 `subject`, `permissions`, 권한에 필요한 범위 ID를 기입하고 `ik password <subject>`를 실행한다. `market_edition.read`에는 `market_edition_scope_id`, `research_thesis.read`에는 `research_thesis_scope_id`가 필요하다. `research_thesis.account_write`는 명시한 `research_thesis_account_ids`에만 허용된다. 이 권한은 가설의 계좌별 맥락에 해당한다. 실제 계좌 보유·현금 갱신은 ③의 T24에서 `preview_portfolio_update`, 신뢰 승인, `apply_portfolio_update`, `get_portfolio_state` 계약을 사용한다. 이 프로필에 T24 또는 계좌·브로커 커넥터를 노출하지 않는다. [T24 계약](manual-account-updates.md) · [분석법·승인 예제](../protocol/v1/tests/test_analysis_methods.py)
+기본 소유자는 T29 읽기, T31 본문 읽기·승인 저장, 멘토 읽기, 분석법 읽기·승인 저장을 부여받는다. 사용자·권한은 중지한 뒤 `config/profile.json`의 `grants`에서 관리한다. 다른 사용자를 추가할 때는 `subject`, `permissions`, 권한에 필요한 범위 ID를 기입하고 `ik password <subject>`를 실행한다. `market_edition.read`에는 `market_edition_scope_id`, `research_thesis.read`에는 `research_thesis_scope_id`가 필요하다. `research_thesis.account_write`는 명시한 `research_thesis_account_ids`에만 허용된다. 이 권한은 가설의 계좌별 맥락에 해당한다. [분석법·승인 예제](../protocol/v1/tests/test_analysis_methods.py)
+
+<a id="manual-portfolio"></a>
+
+## ③ 수동 계좌 갱신 준비
+
+1. `ik stop` 후 백업한다. 사용이 승인된 기존 로컬 Portfolio의 일관된 오프라인 백업에서 `checkpoints.jsonl`과 같은 시점의 `write-journal.jsonl`을 각각 새 프로필의 `state/portfolio-checkpoints/`, `state/portfolio-journal/`에 복사한다. Linux 사용자 소유 `0700` 디렉터리와 `0600` 파일을 사용하고 경로에 심볼릭 링크를 두지 않는다. 이미 존재하는 저널은 덮어쓰지 않는다. 아직 첫 저장판이 없다면 승인된 로컬 개인 자료로 기존 `portfolio_authority_cli seed`를 사용한다. 로컬 프로필과 해당 자료의 권한을 확인한 운영자가 수행한다. [Portfolio 기준판 도구](../protocol/v1/deployment/portfolio_authority_cli.py)
+2. 중지 상태에서 대상 사용자의 기존 `permissions`에 `portfolio.read`를 추가한다. 직접 갱신을 허용하면 `portfolio.update`도 추가한다. 같은 grant에 `"portfolio_account_scope": [{"portfolio_id": "<등록 포트폴리오 ID>", "account_id": "<등록 계좌 ID>"}]`를 추가한다. 한 grant의 계좌 쌍마다 동일한 읽기·쓰기 권한이 적용된다. 기존 연구 범위, 암호 등록, 다른 사용자 권한을 보존한다. 계좌 권한이 바뀐 사용자는 다시 로그인한다.
+3. `ik start`와 `ik status`를 실행하고 Windows에서 8090 건강 확인을 한다. 앱에서 로컬 사용자로 로그인한 뒤 **계좌 갱신**을 열어 계좌 이름, 등록한 보유·현금 값과 행별 관측 시각을 대조한다. 적용 전 표에서 전후값과 누락·충돌·선택 제외를 확인한다. 사용자가 복사본에서 변경 한 묶음을 승인하고 새로 로그인한 뒤 값을 재조회한다.
+
+환경은 승인된 로컬 저장판과 수동 관측을 다룬다. 날짜만 입력한 자료는 날짜 정밀도를 유지한다. 시각을 입력하는 경우 앱은 KST로 해석한다. 같은 포트폴리오의 다른 저장판이 먼저 반영되면 새로 조회한 뒤 미리보기를 다시 만든다. 통신이 끊겨 적용 결과가 불명확하면 계좌를 먼저 다시 읽는다. 서비스 재시작은 미결 검토를 만료시키며 반영된 체크포인트를 보존한다. 승인 응답을 받은 경우 서버가 해당 체크포인트를 읽어 대조한 뒤 앱이 최신 상태를 한 번 더 조회한다. 프로필 백업·복구 시 계좌 저널 두 개도 같은 시점의 `state/` 백업으로 다룬다.
+
+`GET /api/v1/manual-portfolios`는 허용된 계좌 쌍을 반환한다. `GET /api/v1/manual-portfolios/{portfolio}/{account}`는 그 계좌의 보유·현금과 기준판을 반환한다. 해당 계좌의 `POST .../previews`는 현재 기준판과 선택한 행을 기존 T24 계약으로 검토한다. `POST /portfolio-update-review/{review_id}`는 같은 로컬 쿠키·Origin·CSRF와 내용 해시가 있는 `approve` 또는 `cancel` 요청만 받는다. 승인 요청 하나로 기존 Portfolio 적용 함수와 저장판 확인을 수행한다. 중복 승인은 미리보기가 유지되는 동안 같은 접수증을 읽는다. 로컬 미리보기는 최대 5분 동안 유효하다. [기존 T24 관측 계약](manual-account-updates.md)
 
 ## 자료 등록과 복구
 
