@@ -26,11 +26,14 @@ THESIS_READ_PERMISSION = "research_thesis.read"
 THESIS_WRITE_PERMISSION = "research_thesis.write"
 THESIS_ACCOUNT_WRITE_PERMISSION = "research_thesis.account_write"
 THESIS_WRITE_SCOPE = "investkitchen.research_thesis.write"
+METHOD_READ_PERMISSION = "analysis_method.read"
+METHOD_WRITE_PERMISSION = "analysis_method.write"
+METHOD_WRITE_SCOPE = "investkitchen.analysis_method.write"
 ReadPermission = Literal[
     "system.capabilities.read", "portfolio.read", "knowledge.read", "mentor_history.read",
     "market.read", "decision.context.build", "plan.read", "strategy_draft.read",
     "market_edition.read", "research_thesis.read", "research_thesis.write",
-    "research_thesis.account_write",
+    "research_thesis.account_write", "analysis_method.read", "analysis_method.write",
     "private_briefing.read", "observation_condition.read",
 ]
 ResearchID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
@@ -89,6 +92,16 @@ class ReadGrant(BaseModel):
     def valid_mentor_history_scope(self) -> ReadGrant:
         if MENTOR_HISTORY_READ_PERMISSION in self.permissions and "knowledge.read" not in self.permissions:
             raise ValueError("Mentor history requires Knowledge read permission")
+        return self
+
+    @model_validator(mode="after")
+    def valid_method_scope(self) -> ReadGrant:
+        if METHOD_WRITE_PERMISSION in self.permissions and METHOD_READ_PERMISSION not in self.permissions:
+            raise ValueError("Analysis method writes require read permission")
+        if METHOD_READ_PERMISSION in self.permissions and not {
+            THESIS_READ_PERMISSION, MENTOR_HISTORY_READ_PERMISSION,
+        }.issubset(self.permissions):
+            raise ValueError("Analysis methods require a research scope and mentor history access")
         return self
 
     @model_validator(mode="after")

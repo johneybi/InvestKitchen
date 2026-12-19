@@ -48,6 +48,9 @@ from protocol.v1.transport.http_diagnostics import TransportDiagnostics, private
 from protocol.v1.transport.mcp_read_surface import READ_TOOLS, ReadSurfaceError, RemoteReadSurface
 from protocol.v1.transport.private_research_tools import APPLY_PRIVATE, PREVIEW_PRIVATE
 from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, PREVIEW_DRAFT
+from protocol.v1.transport.analysis_method_http import AnalysisMethodHTTP
+from protocol.v1.runtime.analysis_methods import AnalysisMethodStore, history_lookup
+from protocol.v1.security.oauth_resource import METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION, METHOD_WRITE_SCOPE
 from protocol.v1.transport.research_thesis_http import ResearchThesisHTTP, positive_int, query_args
 
 if TYPE_CHECKING:
@@ -216,6 +219,17 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         for grant in verifier.config.grants
     )
 
+    methods = None
+    knowledge = getattr(gateway, "native_knowledge", None)
+    if any(METHOD_READ_PERMISSION in grant.permissions for grant in verifier.config.grants):
+        if research_theses is None or knowledge is None:
+            raise ValueError("Analysis methods require research and approved Knowledge stores")
+        methods = AnalysisMethodStore(research_theses.database, lookup=history_lookup(knowledge), clock=research_theses.clock)
+        methods.initialize()
+    method_writes = methods is not None and any(
+        METHOD_WRITE_PERMISSION in grant.permissions for grant in verifier.config.grants
+    )
+
     async def list_tools(ctx, params):
         if params is not None and params.cursor:
             raise ReadSurfaceError("Tool list is not paginated")
@@ -347,7 +361,8 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
             "authorization_servers": [verifier.config.issuer_url],
             "scopes_supported": (list(verifier.config.required_scopes)
                                  + ([WRITE_SCOPE] if writes is not None else [])
-                                 + ([THESIS_WRITE_SCOPE] if thesis_writes else [])),
+                                 + ([THESIS_WRITE_SCOPE] if thesis_writes else [])
+                                 + ([METHOD_WRITE_SCOPE] if method_writes else [])),
             "bearer_methods_supported": ["header"],
         })
 
@@ -368,6 +383,8 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         app.router.routes.extend(ResearchThesisHTTP(research_theses, verifier.config).routes())
     if writes is not None:
         app.router.routes.extend(writes.routes())
+    if methods is not None:
+        app.router.routes.extend(AnalysisMethodHTTP(methods, verifier.config).routes())
     # Authenticated reads and errors must not be cached by an ingress proxy.
     app.add_middleware(NoStoreMiddleware, diagnostics=diagnostics, authorization_scopes=(
         (*verifier.config.required_scopes, WRITE_SCOPE) if writes is not None else ()

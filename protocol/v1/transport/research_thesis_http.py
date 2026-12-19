@@ -106,6 +106,12 @@ def positive_int(value, limit):
 
 
 class ResearchThesisHTTP:
+    session_cookie = COOKIE
+    session_write_scope = THESIS_WRITE_SCOPE
+    session_write_permissions = {THESIS_WRITE_PERMISSION, THESIS_ACCOUNT_WRITE_PERMISSION}
+    read_permission = THESIS_READ_PERMISSION
+    render_review = staticmethod(review_page)
+
     def __init__(self, store, config, *, loopback_origin=None):
         self.store = store
         self.config = config
@@ -130,7 +136,7 @@ class ResearchThesisHTTP:
         return token, grant
 
     async def _session(self, request):
-        cookie = request.cookies.get(COOKIE, "")
+        cookie = request.cookies.get(self.session_cookie, "")
         if not TOKEN.fullmatch(cookie):
             raise ThesisError(401, "session_required")
         session = await anyio.to_thread.run_sync(self.store.session, cookie)
@@ -143,10 +149,10 @@ class ResearchThesisHTTP:
         if request.headers.get("authorization") is not None:
             _, grant = self._bearer()
         else:
-            if COOKIE not in request.cookies:
+            if self.session_cookie not in request.cookies:
                 raise ThesisError(401, "invalid_token")
             _, grant = await self._session(request)
-        if THESIS_READ_PERMISSION not in grant.permissions:
+        if self.read_permission not in grant.permissions:
             raise ThesisError(403, "forbidden")
         return grant
 
@@ -178,15 +184,14 @@ class ResearchThesisHTTP:
         if "origin" in request.headers:
             self._origin(request)
         token, grant = self._bearer()
-        if (THESIS_WRITE_SCOPE not in token.scopes or not
-                {THESIS_WRITE_PERMISSION, THESIS_ACCOUNT_WRITE_PERMISSION}.intersection(grant.permissions)):
+        if (self.session_write_scope not in token.scopes or not self.session_write_permissions.intersection(grant.permissions)):
             raise ThesisError(403, "forbidden")
         session, csrf, expires = await anyio.to_thread.run_sync(
             self.store.start_session, token.subject, token.client_id,
             grant.research_thesis_scope_id, token.expires_at,
         )
         result = JSONResponse({"csrf": csrf, "expires_at": expires}, status_code=201)
-        result.set_cookie(COOKIE, session, max_age=max(0, int(expires - self.store.clock())),
+        result.set_cookie(self.session_cookie, session, max_age=max(0, int(expires - self.store.clock())),
                           httponly=True, secure=self.secure_cookie, samesite="strict")
         return result
 
@@ -244,7 +249,7 @@ class ResearchThesisHTTP:
         view = await anyio.to_thread.run_sync(self.store.review, session["session_key"], review_id)
         self._writes(grant, view["request"])
         if request.method == "GET":
-            return review_page(review_id, view, session["csrf"])
+            return self.render_review(review_id, view, session["csrf"])
         self._origin(request)
         form = parse_qs(await body(request, "application/x-www-form-urlencoded"),
                         keep_blank_values=True, strict_parsing=True, max_num_fields=3)
@@ -257,47 +262,48 @@ class ResearchThesisHTTP:
         )
         if request.headers.get("accept") == "application/json":
             return JSONResponse(result)
-        return review_page(review_id, {**view, "result": result}, session["csrf"])
+        return self.render_review(review_id, {**view, "result": result}, session["csrf"])
+
+    def endpoint(self, operation, browser=False):
+        async def run(request):
+            try:
+                if request.headers.getlist("host") != [self.host]:
+                    raise ThesisError(400, "invalid_host")
+                response = await operation(request)
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            except ThesisError as exc:
+                status, data = exc.status, exc.body
+            except (ValueError, ValidationError, OverflowError, ClientDisconnect, RecursionError):
+                status, data = 400, {"error": "invalid_request"}
+            except sqlite3.Error:
+                status, data = 503, {"error": "unavailable"}
+            if browser and request.headers.get("accept") != "application/json":
+                title = "연구 가설 변경 충돌" if status == 409 else "연구 가설 변경을 처리할 수 없음"
+                response = page(title, display(data), status=status)
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            headers = {"Cache-Control": "no-store"}
+            if status == 401:
+                headers["WWW-Authenticate"] = 'Bearer error="invalid_token"'
+            return JSONResponse(data, status_code=status, headers=headers)
+        return run
+
 
     def routes(self):
-        def endpoint(operation, browser=False):
-            async def run(request):
-                try:
-                    if request.headers.getlist("host") != [self.host]:
-                        raise ThesisError(400, "invalid_host")
-                    response = await operation(request)
-                    response.headers["Cache-Control"] = "no-store"
-                    return response
-                except ThesisError as exc:
-                    status, data = exc.status, exc.body
-                except (ValueError, ValidationError, OverflowError, ClientDisconnect, RecursionError):
-                    status, data = 400, {"error": "invalid_request"}
-                except sqlite3.Error:
-                    status, data = 503, {"error": "unavailable"}
-                if browser and request.headers.get("accept") != "application/json":
-                    title = "연구 가설 변경 충돌" if status == 409 else "연구 가설 변경을 처리할 수 없음"
-                    response = page(title, display(data), status=status)
-                    response.headers["Cache-Control"] = "no-store"
-                    return response
-                headers = {"Cache-Control": "no-store"}
-                if status == 401:
-                    headers["WWW-Authenticate"] = 'Bearer error="invalid_token"'
-                return JSONResponse(data, status_code=status, headers=headers)
-            return run
-
         return [
-            Route(API, endpoint(self.list_theses), methods=["GET"]),
-            Route(API + "/session", endpoint(self.start_session), methods=["POST"]),
-            Route(API + "/{thesis_id}", endpoint(self.detail), methods=["GET"]),
-            Route(API + "/{thesis_id}/previews", endpoint(self.preview), methods=["POST"]),
-            Route(REVIEW + "/{review_id}", endpoint(self.review, browser=True), methods=["GET", "POST"]),
+            Route(API, self.endpoint(self.list_theses), methods=["GET"]),
+            Route(API + "/session", self.endpoint(self.start_session), methods=["POST"]),
+            Route(API + "/{thesis_id}", self.endpoint(self.detail), methods=["GET"]),
+            Route(API + "/{thesis_id}/previews", self.endpoint(self.preview), methods=["POST"]),
+            Route(REVIEW + "/{review_id}", self.endpoint(self.review, browser=True), methods=["GET", "POST"]),
         ]
 
 
-def create_research_thesis_app(store, verifier, *, loopback_origin):
+def create_research_thesis_app(store, verifier, *, loopback_origin, extra_routes=()):
     """Run the same T31 routes in isolation for the Windows synthetic fixture."""
     surface = ResearchThesisHTTP(store, verifier.config, loopback_origin=loopback_origin)
-    return Starlette(routes=surface.routes(), middleware=[
+    return Starlette(routes=[*surface.routes(), *extra_routes], middleware=[
         Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"]),
         Middleware(AuthenticationMiddleware, backend=BearerAuthBackend(verifier)),
         Middleware(AuthContextMiddleware),

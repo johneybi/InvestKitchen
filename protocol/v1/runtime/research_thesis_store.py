@@ -102,6 +102,11 @@ def validate_context(context, cutoff):
 
 
 class ResearchThesisStore:
+    review_table = "thesis_reviews"
+
+    def _session_key(self, token):
+        return digest(token)
+
     def __init__(self, database: Path, *, clock=time.time, read_only: bool = False):
         self.database = database.resolve()
         self.clock = clock
@@ -184,9 +189,9 @@ class ResearchThesisStore:
         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         with self._write() as db:
             db.execute("DELETE FROM thesis_sessions WHERE expires_at <= ?", (self.clock(),))
-            db.execute("DELETE FROM thesis_reviews WHERE expires_at <= ?", (self.clock(),))
+            db.execute(f"DELETE FROM {self.review_table} WHERE expires_at <= ?", (self.clock(),))
             db.execute("INSERT INTO thesis_sessions VALUES (?, ?, ?, ?, ?, ?)",
-                       (digest(token), subject, client_id, scope, csrf, expires_at))
+                       (self._session_key(token), subject, client_id, scope, csrf, expires_at))
         return token, csrf, expires_at
 
     def _session(self, db, session_key):
@@ -197,7 +202,7 @@ class ResearchThesisStore:
 
     def session(self, token):
         with closing(self._connect()) as db:
-            return dict(self._session(db, digest(token)))
+            return dict(self._session(db, self._session_key(token)))
 
     def list(self, scope, *, subject_id, horizon, start, end, after, limit):
         with closing(self._connect()) as db:
@@ -358,13 +363,13 @@ class ResearchThesisStore:
             proposal = {"scope": scope, "session_key": session_key, "review_id": review_id,
                         "expires_at": expires_at, "request": request, "view": view}
             content_hash = digest(proposal)
-            db.execute("INSERT INTO thesis_reviews VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+            db.execute(f"INSERT INTO {self.review_table} VALUES (?, ?, ?, ?, ?, NULL, NULL)",
                        (review_id, session_key, expires_at, content_hash, encode(proposal)))
         return {"review_id": review_id, "content_hash": content_hash, "expires_at": expires_at, **view}
 
     def _load_review(self, db, session_key, review_id):
         session = self._session(db, session_key)
-        row = db.execute("SELECT * FROM thesis_reviews WHERE review_id = ? AND session_key = ?",
+        row = db.execute(f"SELECT * FROM {self.review_table} WHERE review_id = ? AND session_key = ?",
                          (review_id, session_key)).fetchone()
         if row is None:
             raise ThesisError(404, "not_found")
@@ -392,6 +397,9 @@ class ResearchThesisStore:
             raise ThesisError(409, "invalid_approval")
 
     def approve(self, session_key, review_id, content_hash, csrf):
+        return self._approve(session_key, review_id, content_hash, csrf, self._apply_review)
+
+    def _approve(self, session_key, review_id, content_hash, csrf, apply):
         with self._write() as db:
             session = self._session(db, session_key)
             if not token_matches(csrf, session["csrf"]):
@@ -402,48 +410,52 @@ class ResearchThesisStore:
             if row["result"] is not None:
                 return {**json.loads(row["result"]), "status": "already_applied"}
 
-            view, request, scope = (proposal[key] for key in ("view", "request", "scope"))
-            thesis_id = view["thesis_id"]
-            try:
-                fresh = self._preview(db, scope, thesis_id, request)
-            except ThesisError as exc:
-                if exc.status == 409:
-                    exc.body.setdefault("proposed", request)
-                    exc.body.setdefault("current", self._edition(db, scope, thesis_id))
-                raise
-            if digest(fresh) != digest(view):
-                raise ThesisError(409, "review_changed", current=fresh, proposed=request)
-
             # This receipt is issued only inside the authenticated review action.
             # The receipt and all selected writes commit or roll back together.
             receipt = secrets.token_urlsafe(32)
             binding = digest([receipt, session_key, review_id, content_hash, "approve"])
-            db.execute("""
-                UPDATE thesis_reviews SET receipt_hash = ?
+            db.execute(f"""
+                UPDATE {self.review_table} SET receipt_hash = ?
                 WHERE review_id = ? AND session_key = ? AND content_hash = ? AND receipt_hash IS NULL
             """, (binding, review_id, session_key, content_hash))
             self._verify_receipt(db, receipt, session_key, review_id, content_hash)
 
-            selected = view["selected_groups"]
-            version = view["base_version"]
-            if "thesis" in selected:
-                edition = view["changes"]["thesis"]["after"]
-                record = edition["thesis"]
-                version = record["version"]
-                db.execute("INSERT INTO thesis_editions VALUES (?, ?, ?, ?, ?, ?, ?)",
-                           (scope, thesis_id, version, record["subject_id"], record["horizon"],
-                            timestamp(record["as_of"]), encode(edition)))
-                for source in request["changes"]["thesis"]["sources"]:
-                    db.execute("INSERT OR IGNORE INTO thesis_evidence VALUES (?, ?, ?, ?)",
-                               (scope, *source_key(source), encode(source)))
-            if "account_context" in selected:
-                context = request["changes"]["account_context"]
-                db.execute("INSERT INTO thesis_accounts VALUES (?, ?, ?, ?, ?)",
-                           (scope, thesis_id, version, context["account_id"], encode(context)))
-            db.execute("INSERT INTO thesis_approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                       (review_id, scope, thesis_id, version, session["subject"], session["client_id"],
-                        int(self.clock()), content_hash, binding, encode(selected)))
-            result = {"status": "applied", "thesis_id": thesis_id, "version": version,
-                      "selected_groups": selected, "deferred_groups": view["deferred_groups"]}
-            db.execute("UPDATE thesis_reviews SET result = ? WHERE review_id = ?", (encode(result), review_id))
+            result = apply(db, session, row, proposal, binding)
+            db.execute(f"UPDATE {self.review_table} SET result = ? WHERE review_id = ?", (encode(result), review_id))
             return result
+
+    def _apply_review(self, db, session, row, proposal, binding):
+        review_id, content_hash = row["review_id"], row["content_hash"]
+        view, request, scope = (proposal[key] for key in ("view", "request", "scope"))
+        thesis_id = view["thesis_id"]
+        try:
+            fresh = self._preview(db, scope, thesis_id, request)
+        except ThesisError as exc:
+            if exc.status == 409:
+                exc.body.setdefault("proposed", request)
+                exc.body.setdefault("current", self._edition(db, scope, thesis_id))
+            raise
+        if digest(fresh) != digest(view):
+            raise ThesisError(409, "review_changed", current=fresh, proposed=request)
+
+        selected = view["selected_groups"]
+        version = view["base_version"]
+        if "thesis" in selected:
+            edition = view["changes"]["thesis"]["after"]
+            record = edition["thesis"]
+            version = record["version"]
+            db.execute("INSERT INTO thesis_editions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (scope, thesis_id, version, record["subject_id"], record["horizon"],
+                        timestamp(record["as_of"]), encode(edition)))
+            for source in request["changes"]["thesis"]["sources"]:
+                db.execute("INSERT OR IGNORE INTO thesis_evidence VALUES (?, ?, ?, ?)",
+                           (scope, *source_key(source), encode(source)))
+        if "account_context" in selected:
+            context = request["changes"]["account_context"]
+            db.execute("INSERT INTO thesis_accounts VALUES (?, ?, ?, ?, ?)",
+                       (scope, thesis_id, version, context["account_id"], encode(context)))
+        db.execute("INSERT INTO thesis_approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (review_id, scope, thesis_id, version, session["subject"], session["client_id"],
+                    int(self.clock()), content_hash, binding, encode(selected)))
+        return {"status": "applied", "thesis_id": thesis_id, "version": version,
+                  "selected_groups": selected, "deferred_groups": view["deferred_groups"]}
