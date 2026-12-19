@@ -228,9 +228,14 @@ class _ConnectorWriteCoordinator:
             for row in self.native_knowledge.read_journal()
         ):
             raise ConnectorWriteRejected("knowledge_generation_already_committed")
+        claims = update.get("claims") or []
+        mentor_review = isinstance(claims, list) and any(isinstance(row, dict) and "mentor_history" in row for row in claims)
+        if mentor_review and any(isinstance(row, dict) and "supersedes_claim_id" in row for row in claims):
+            raise ConnectorWriteRejected("knowledge_source_correction_requires_source_material")
         preview = build_knowledge_preview(
             update,
             base_generation_id=self.native_knowledge.latest_generation_id(),
+            allow_corrections=mentor_review,
         )
         return self._stage_knowledge_preview(preview, target_session_date=payload.get("target_session_date"))
 
@@ -250,7 +255,7 @@ class _ConnectorWriteCoordinator:
             "kind": "knowledge",
             "preview": preview,
             "confirmation": confirmation,
-            "allows_corrections": bool(review.get("superseded_claim_count")),
+            "allows_corrections": bool(review.get("superseded_claim_count")) or any("mentor_history" in row for row in request["claims"]),
         })
         return {
             "status": "review_required",
@@ -1492,4 +1497,5 @@ def build_reference_gateway(
         account_state_reader=account_read,
         monitor_reader=monitor_registry.list_monitors if monitor_registry is not None else None,
         knowledge_generation_reader=native_knowledge.get_generation if native_knowledge is not None else None,
+        native_knowledge=native_knowledge,
     )

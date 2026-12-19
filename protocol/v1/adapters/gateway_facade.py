@@ -159,6 +159,7 @@ class ReadOnlyGatewayFacade:
         account_state_reader: Callable[..., dict[str, Any]] | None = None,
         monitor_reader: Callable[..., list[dict[str, Any]]] | None = None,
         knowledge_generation_reader: Callable[..., dict[str, Any]] | None = None,
+        native_knowledge: Any = None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.manifest = load_instance_manifest(manifest) if isinstance(manifest, Path) else manifest
@@ -171,6 +172,7 @@ class ReadOnlyGatewayFacade:
         self.account_state_reader = account_state_reader
         self.monitor_reader = monitor_reader
         self.knowledge_generation_reader = knowledge_generation_reader
+        self.native_knowledge = native_knowledge
         self.portfolio_ids = sorted({str(value) for value in (portfolio_ids or []) if str(value)})
 
     def _capability_row(self, capability: str) -> dict[str, Any] | None:

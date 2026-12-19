@@ -34,19 +34,21 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from protocol.v1.runtime.market_edition_reader import MarketEditionReader
+from protocol.v1.runtime.mentor_history import read_mentor_history
 from protocol.v1.runtime.private_research import PrivateResearchRejected, PrivateResearchService, PrivateResearchStore, SCOPE_FIELD, instant
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore
 from protocol.v1.runtime.strategy_draft import ACTION as SAVE_DRAFT, StrategyDraftService, StrategyDraftStore
 from protocol.v1.security.oauth_resource import (
-    JWTTokenVerifier, THESIS_ACCOUNT_WRITE_PERMISSION, THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION,
-    THESIS_WRITE_SCOPE, load_market_edition_intraday_grants, load_oauth_resource,
+    JWTTokenVerifier, MENTOR_HISTORY_READ_PERMISSION, THESIS_ACCOUNT_WRITE_PERMISSION,
+    THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION, THESIS_WRITE_SCOPE,
+    load_market_edition_intraday_grants, load_oauth_resource,
 )
 from protocol.v1.transport.client_schema import client_tool_schema
 from protocol.v1.transport.http_diagnostics import TransportDiagnostics, private_transport_diagnostics
 from protocol.v1.transport.mcp_read_surface import READ_TOOLS, ReadSurfaceError, RemoteReadSurface
 from protocol.v1.transport.private_research_tools import APPLY_PRIVATE, PREVIEW_PRIVATE
 from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, PREVIEW_DRAFT
-from protocol.v1.transport.research_thesis_http import ResearchThesisHTTP
+from protocol.v1.transport.research_thesis_http import ResearchThesisHTTP, positive_int, query_args
 
 if TYPE_CHECKING:
     from protocol.v1.transport.mcp_confirmed_writes import ConfirmedWriteSurface
@@ -85,6 +87,37 @@ def _market_edition_route(surface: RemoteReadSurface, database: Path) -> Route:
         return JSONResponse(result)
 
     return Route("/api/v1/market-editions/{edition_id}", get_edition, methods=["GET"],
+                 middleware=[Middleware(RequireAuthMiddleware, required_scopes=list(resource.required_scopes),
+                                        resource_metadata_url=metadata_url)])
+
+
+def mentor_history_route(surface, store) -> Route:
+    from protocol.v1.runtime.native_knowledge_store import KnowledgeStoreCorrupt
+
+    resource = surface.config
+    metadata_url = build_resource_metadata_url(AnyHttpUrl(resource.resource_url))
+
+    async def get_history(request):
+        try:
+            grant = surface.grant(get_access_token())
+        except ReadSurfaceError:
+            return JSONResponse({"error": "invalid_token"}, status_code=401,
+                                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
+        if not {"knowledge.read", MENTOR_HISTORY_READ_PERMISSION}.issubset(grant.permissions):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        try:
+            args = query_args(request, "subject_ref mentor from to horizon as_of claim_id after limit")
+            if "as_of" not in args:
+                raise ValueError("Missing cutoff")
+            limit = positive_int(args.get("limit", "20"), 50)
+            result = await anyio.to_thread.run_sync(lambda: read_mentor_history(store, args, limit=limit))
+        except ValueError:
+            return JSONResponse({"error": "invalid_request"}, status_code=400)
+        except (OSError, KnowledgeStoreCorrupt):
+            return JSONResponse({"error": "unavailable"}, status_code=503)
+        return JSONResponse(result)
+
+    return Route("/api/v1/mentor-history", get_history, methods=["GET"],
                  middleware=[Middleware(RequireAuthMiddleware, required_scopes=list(resource.required_scopes),
                                         resource_metadata_url=metadata_url)])
 
@@ -329,6 +362,8 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     ]
     if surface.market_edition_database is not None:
         app.router.routes.append(_market_edition_route(surface, surface.market_edition_database))
+    if getattr(gateway, "native_knowledge", None) is not None:
+        app.router.routes.append(mentor_history_route(surface, gateway.native_knowledge))
     if research_theses is not None and gateway is not None:
         app.router.routes.extend(ResearchThesisHTTP(research_theses, verifier.config).routes())
     if writes is not None:

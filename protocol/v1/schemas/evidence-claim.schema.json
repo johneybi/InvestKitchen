@@ -50,6 +50,19 @@
       },
       "additionalProperties": false
     },
+    "mentorHistory": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "kind": {"enum": ["statement", "view_change", "withdrawal", "outcome_evaluation"]},
+        "previous_claim_id": {"$ref": "common.schema.json#/$defs/id"},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 2500},
+        "speaker_status": {"const": "uncertain"},
+        "source_role": {"enum": ["original", "citation", "uncertain"]},
+        "origin_claim_id": {"$ref": "common.schema.json#/$defs/id"}
+      },
+      "additionalProperties": false
+    },
     "claim": {
       "type": "object",
       "required": ["claim_id", "statement", "subject_refs", "claim_type", "conditions", "invalidation", "evidence_refs", "derivation_type", "registration_state", "provenance_verification", "semantic_fidelity", "truth_status", "applicability_status"],
@@ -69,6 +82,7 @@
         "derivation_type": {"enum": ["direct_statement", "paraphrase", "inference", "derived", "unknown"]},
         "registration_state": {"enum": ["candidate", "canonical", "rejected", "superseded"]},
         "supersedes_claim_id": {"$ref": "common.schema.json#/$defs/id"},
+        "mentor_history": {"$ref": "#/$defs/mentorHistory"},
         "provenance_verification": {"enum": ["verified", "partial", "unverified", "conflicted"]},
         "semantic_fidelity": {"enum": ["direct", "faithful_paraphrase", "inference", "unknown"]},
         "truth_status": {"enum": ["observed_fact", "attributed_opinion", "estimate", "hypothesis", "contradicted", "unknown"]},

@@ -14,6 +14,7 @@ from protocol.v1.runtime.native_knowledge_store import (
     NativeKnowledgeStore,
     build_knowledge_preview,
     parse_knowledge_timepoint,
+    validate_mentor_links,
 )
 
 
@@ -58,6 +59,7 @@ def _matching_source_bodies(
 
 def prepare_pasted_knowledge_preview(
     update: dict[str, Any], store: NativeKnowledgeStore, *, allow_corrections: bool = False,
+    now: datetime | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     material = update.get("source_material")
     if set(update) != {"source_material"} or not isinstance(material, dict) or set(material) - {
@@ -131,7 +133,7 @@ def prepare_pasted_knowledge_preview(
     if not isinstance(candidates, list) or not 1 <= len(candidates) <= MAX_CANDIDATES:
         raise KnowledgeRejected("knowledge_source_candidates_invalid")
 
-    now = datetime.now(timezone.utc)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     recorded_at = timepoint(now.isoformat().replace("+00:00", "Z"))
     evidence_fields = {
         "source": source, "authority_class": "user_supplied", "verification": "partial",
@@ -153,13 +155,16 @@ def prepare_pasted_knowledge_preview(
     for index, candidate in enumerate(candidates, start=1):
         if not isinstance(candidate, dict) or set(candidate) - {
             "quote", "subject_refs", "conditions", "invalidation", "effective_at", "valid_until",
-            "supersedes_claim_id",
+            "supersedes_claim_id", "horizon", "mentor_history",
         }:
             raise KnowledgeRejected("knowledge_source_candidate_fields_invalid")
         raw_quote = candidate.get("quote")
         if not isinstance(raw_quote, str) or not raw_quote.strip() or len(raw_quote) > MAX_QUOTE:
             raise KnowledgeRejected("knowledge_source_quote_invalid")
         quote = _newlines(raw_quote)
+        if "horizon" in candidate and (not isinstance(candidate["horizon"], str)
+                                       or not candidate["horizon"].strip() or len(candidate["horizon"]) > 256):
+            raise KnowledgeRejected("knowledge_source_horizon_invalid")
         start = body.find(quote)
         end = start + len(quote)
         if start < 0 or body.find(quote, start + 1) >= 0 or quote in seen_excerpts:
@@ -176,7 +181,7 @@ def prepare_pasted_knowledge_preview(
 
         span_id = digest([source_id, start, end])
         claim_id = f"claim:pasted:{span_id}"
-        if "supersedes_claim_id" in candidate and not allow_corrections:
+        if {"supersedes_claim_id", "mentor_history"}.intersection(candidate) and not allow_corrections:
             return None, {"status": "blocked", "reason": "knowledge_lifecycle_change_requires_review",
                           "next_tool": "preview_knowledge_update"}
         prior_id = candidate.get("supersedes_claim_id")
@@ -186,6 +191,24 @@ def prepare_pasted_knowledge_preview(
                 not isinstance(prior_id, str) or registered.get("supersedes_claim_id") != prior_id
             ):
                 issues.append({"candidate": index, "reason": "correction_requires_new_source_span"})
+            elif "mentor_history" in candidate and candidate["mentor_history"] != registered.get("mentor_history"):
+                if (registered["registration_state"] != "canonical" or "mentor_history" in registered
+                        or any(candidate[field] != registered.get(field) for field in (
+                            "subject_refs", "conditions", "invalidation", "effective_at", "valid_until", "horizon",
+                        ) if field in candidate)):
+                    issues.append({"candidate": index, "reason": "mentor_annotation_requires_unchanged_approved_excerpt"})
+                    continue
+                claim = {**registered, "mentor_history": candidate["mentor_history"]}
+                excerpts = [evidence_by_id[ref] for ref in claim["evidence_refs"]]
+                evidence.update({row["evidence_id"]: row for row in excerpts})
+                if correction_of := claim.get("supersedes_claim_id"):
+                    prior = claims_by_id[correction_of]
+                    claims.append(prior)
+                    for ref in prior["evidence_refs"]:
+                        evidence[ref] = evidence_by_id[ref]
+                claims.append(claim)
+                review.append({**claim, "registration_state": "candidate", "annotation_only": True,
+                               "evidence": [source_excerpt(row) for row in excerpts]})
             continue
         prior = None
         if "supersedes_claim_id" in candidate:
@@ -221,7 +244,7 @@ def prepare_pasted_knowledge_preview(
             "semantic_fidelity": "direct",
             "truth_status": "attributed_opinion" if kind == "mentor_note" and source.get("speaker") else "unknown",
             "applicability_status": "conditional" if conditions else "unresolved",
-            **{key: candidate[key] for key in ("effective_at", "valid_until") if key in candidate},
+            **{key: candidate[key] for key in ("effective_at", "valid_until", "horizon", "mentor_history") if key in candidate},
         }
         candidate_review = {**claim, "registration_state": "candidate", "evidence": [source_excerpt(excerpt)]}
         if prior is not None:
@@ -242,7 +265,9 @@ def prepare_pasted_knowledge_preview(
     if not review:
         return None, {"status": "no_changes", "reason": "source_already_registered",
                       "source_id": source_id, "claim_count": 0}
-    generation_hash = digest([source_id, sorted(row["claim_id"] for row in review)])
+    claim_ids = sorted(row["claim_id"] for row in review)
+    annotations = sorted(row["claim_id"] for row in review if row.get("annotation_only"))
+    generation_hash = digest([source_id, claim_ids, annotations] if annotations else [source_id, claim_ids])
     request = {
         "protocol_version": PROTOCOL_VERSION, "request_type": "knowledge.commit",
         "generation_id": f"knowledge-generation:pasted:{generation_hash}", "generated_at": recorded_at,
@@ -251,6 +276,8 @@ def prepare_pasted_knowledge_preview(
     preview = build_knowledge_preview(
         request, base_generation_id=base_generation, now=now, allow_corrections=allow_corrections,
     )
+    if any("mentor_history" in row for row in claims):
+        validate_mentor_links(request, claims_by_id, evidence_by_id)
     metadata = {"publisher": source.get("provider_or_publisher") != "user-paste",
                 "speaker": source.get("speaker"), "published_at": published_at}
     return preview, {
