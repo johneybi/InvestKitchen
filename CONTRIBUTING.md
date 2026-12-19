@@ -58,9 +58,24 @@ GitHub에서 관리 권한이 있을 때 `main` Ruleset에 PR을 통한 merge와
 켜고, Project의 상태 필드를 위 흐름에 맞춰 만든다. 이 저장소의 문서와 양식은
 이 설정을 대신 적용하지 않는다.
 
+## 독립 저장소 협업과 작업 종료
+
+- InvestKitchen 제품의 기준은 GitHub 제품 main이다. Synology의 사적 개발·보존 Git과
+  배포 checkout은 각자의 역할과 이력을 유지한다. 서로 다른 루트 이력을 병합하지 않는다.
+- Invest Analyst 및 homelab-runtime은 독립 저장소다. 공동 작업은 동일한 Issue 또는
+  작업 ID(T/WEB ID 등), 저장소별 전체 커밋 SHA, 검증 환경과 결과, 사용자 인수 결과로
+  연결한다. 각 저장소의 배포 여부와 운영 검증을 별도로 기록한다.
+- 작업 시작 전 실제 fetch/push 대상, upstream, 원격 main SHA, 사용 중인 worktree와
+  변경 상태를 확인한다. 최신 main에서 기능별 단기 브랜치를 만들고, 변경을 작은 PR로 검증한다.
+- 병합 뒤 main SHA와 변경의 반영 여부, 고유 작업의 보존 여부를 확인한 뒤 작업 브랜치와
+  worktree를 정리한다. 활성 작업, 미커밋 변경, 복구되지 않은 고유 이력은 보존한다.
+- 기존 이력을 통합할 때 공통 조상, patch 동등성, 최종 파일, 기존 PR을 비교하고
+  확인된 신규 변경의 작은 후보를 만든다. 공개 이력을 재작성하지 않는다.
+- 상세 브랜치, 커밋, PR, 정리 규칙은 [Git/GitHub Convention](docs/development/github-convention.md)을 따른다.
+
 ## 배포와 상태 기록
 
-PR과 이슈에 `planned`, `implemented`, `tested`, `deployed`,
-`operationally verified`를 구별해 적는다. 배포 이슈에는 소스 commit, 이미지 식별자,
+PR과 이슈에 `planned`, `implemented`, `tested`, `user accepted`,
+`deployed`, `operationally verified`를 구별해 적는다. 배포 이슈에는 소스 commit, 이미지 식별자,
 사전 점검 결과, cutover 결과, rollback 수단, 운영 확인 결과를 **비밀정보 없이** 남긴다.
 현재 실제 제품 상태는 배포 이슈와 운영 문서의 확인 결과에 맞춘다.

@@ -48,3 +48,10 @@
   private paths, raw logs, and private screenshots. Use redacted or synthetic
   examples. Record verification honestly as local test, deployed, or operationally
   verified; do not imply one from another.
+
+- Follow the detailed Git/GitHub conventions in
+  `docs/development/github-convention.md`. Record a shared task ID and verified
+  commit SHAs across independent repositories. Keep test results, user acceptance,
+  deployment, and operational verification distinct.
+- Before cleanup, verify the actual remote main, worktree status, merged changes,
+  and recovery of unique work. Preserve active worktrees and uncommitted work.

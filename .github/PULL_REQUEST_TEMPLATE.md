@@ -14,6 +14,6 @@
 
 ## 상태
 
-<!-- planned / implemented / tested / deployed / operationally verified 중 실제 확인한 단계만 적으세요. -->
+<!-- planned / implemented / tested / user accepted / deployed / operationally verified 중 실제 확인한 단계만 적으세요. -->
 
 <!-- 제출 전 staged diff와 status를 확인하고 개인 데이터, 비밀정보, 내부 경로, 원본 로그가 없는지 점검하세요. -->
