@@ -1,0 +1,70 @@
+[
+  {
+    "id": "initial",
+    "thesis": {
+      "schema_version": 1,
+      "thesis_id": "synthetic:orders-thesis",
+      "version": 1,
+      "subject_id": "synthetic:company-a",
+      "horizon": "next two quarters",
+      "as_of": "2026-01-05T09:00:00+09:00",
+      "thesis": "Reported backlog growth supports a two-quarter shipment increase.",
+      "evidence_refs": [{"source_id": "synthetic:backlog", "source_version": "original"}],
+      "condition_ids": ["synthetic:verify-shipments"]
+    },
+    "evidence_catalog": [
+      {"source_id": "synthetic:backlog", "source_version": "original", "available_at": "2026-01-04T00:00:00Z"},
+      {"source_id": "synthetic:backlog", "source_version": "correction-1", "available_at": "2026-01-06T00:00:00Z"}
+    ],
+    "expected": {
+      "status": "available",
+      "resolved_evidence": [{"source_id": "synthetic:backlog", "source_version": "original"}],
+      "missing_evidence": []
+    }
+  },
+  {
+    "id": "correction",
+    "thesis": {
+      "schema_version": 1,
+      "thesis_id": "synthetic:orders-thesis",
+      "version": 2,
+      "subject_id": "synthetic:company-a",
+      "horizon": "next two quarters",
+      "as_of": "2026-01-06T09:00:00+09:00",
+      "thesis": "The corrected backlog is flat, weakening the two-quarter shipment outlook.",
+      "evidence_refs": [{"source_id": "synthetic:backlog", "source_version": "correction-1"}],
+      "condition_ids": ["synthetic:verify-shipments"]
+    },
+    "evidence_catalog": [
+      {"source_id": "synthetic:backlog", "source_version": "original", "available_at": "2026-01-04T00:00:00Z"},
+      {"source_id": "synthetic:backlog", "source_version": "correction-1", "available_at": "2026-01-06T00:00:00Z"}
+    ],
+    "expected": {
+      "status": "available",
+      "resolved_evidence": [{"source_id": "synthetic:backlog", "source_version": "correction-1"}],
+      "missing_evidence": []
+    }
+  },
+  {
+    "id": "missing_evidence",
+    "thesis": {
+      "schema_version": 1,
+      "thesis_id": "synthetic:orders-thesis",
+      "version": 2,
+      "subject_id": "synthetic:company-a",
+      "horizon": "next two quarters",
+      "as_of": "2026-01-06T09:00:00+09:00",
+      "thesis": "The corrected backlog is flat, weakening the two-quarter shipment outlook.",
+      "evidence_refs": [{"source_id": "synthetic:backlog", "source_version": "correction-1"}],
+      "condition_ids": ["synthetic:verify-shipments"]
+    },
+    "evidence_catalog": [
+      {"source_id": "synthetic:backlog", "source_version": "original", "available_at": "2026-01-04T00:00:00Z"}
+    ],
+    "expected": {
+      "status": "missing_evidence",
+      "resolved_evidence": [],
+      "missing_evidence": [{"source_id": "synthetic:backlog", "source_version": "correction-1"}]
+    }
+  }
+]
