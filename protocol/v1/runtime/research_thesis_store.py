@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import time
 
+from protocol.v1.runtime.research_comparison import validate_comparison
 from protocol.v1.runtime.research_thesis import review_research_thesis, validate_research_thesis
 
 
@@ -290,7 +291,9 @@ class ResearchThesisStore:
         proposed = {}
         if "thesis" in changes:
             draft = changes["thesis"]
-            require_fields(draft, "record sources")
+            if not isinstance(draft, dict):
+                raise ValueError("Invalid thesis change")
+            require_fields(draft, "record sources comparison" if "comparison" in draft else "record sources")
             record = draft["record"]
             if (not isinstance(record, dict) or record.get("thesis_id") != thesis_id
                     or type(record.get("version")) is not int or record["version"] != base + 1
@@ -307,7 +310,11 @@ class ResearchThesisStore:
                            or timestamp(record["as_of"]) < timestamp(before["thesis"]["as_of"])):
                 raise ValueError("Thesis subject is immutable and cutoffs cannot move backwards")
             evidence = self._evidence(db, scope, record, draft["sources"])
-            proposed["thesis"] = {"before": before, "after": {"thesis": record, "evidence": evidence}}
+            after = {"thesis": record, "evidence": evidence}
+            if "comparison" in draft:
+                validate_comparison(draft["comparison"], before, after)
+                after["comparison"] = draft["comparison"]
+            proposed["thesis"] = {"before": before, "after": after}
 
         if account is not None:
             record = proposed["thesis"]["after"]["thesis"] if "thesis" in selected else before["thesis"]
