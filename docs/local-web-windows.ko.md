@@ -44,3 +44,20 @@ node protocol/v1/tests/local_web_headless.mjs $WebPython C:\path\to\invest-analy
 ```
 
 자동 시험은 합성 자료 기준이다. 실제 자료 연결과 사용자 인수는 미실시다. 리서치·계좌·지식 데이터, 모델 전송, 서명 발행 및 원격 배포는 후속 범위다.
+
+## 개발 하네스
+
+InvestKitchen 루트에서 [ik](../tools/ik.py)를 실행한다. Windows에서는 `python tools/ik.py`를 `.\ik`로 줄여 쓸 수 있다. K는 이 저장소, A는 별도 Analyst 체크아웃이다. `$env:IK_ANALYST`에 해당 경로를 지정한다. 작업 추적표를 별도 사설 개발 체크아웃에 두는 경우 `$env:IK_TASK_DOCS_ROOT`에 승인된 로컬 체크아웃 루트를 지정한다.
+
+```powershell
+.\ik context WEB-01-06          # 읽기 전용 요약
+.\ik context WEB-01-06 --start  # 수정 전 두 저장소의 기준 저장
+.\ik check
+.\ik verify --plan              # 실행할 명령만 확인
+.\ik verify
+.\ik handoff                    # 같은 작업 이어가기
+```
+
+- 선택한 로컬 문서 루트의 `docs/web-development-tracker.md` 한 행과 선행·계획·Q 사례를 읽는다. `handoff --next WEB-01-06`은 이전 작업의 시험과 다음 목표를 구분한다. 인계 후 새 작업은 `--start` 대신 `--restart`로 단일 로컬 기록(`dist/ik.json`)을 교체한다. 대화 생성·자료 전송·커밋·추적표 쓰기는 하지 않는다.
+- WEB-01-03·06은 시장판 경로를 기본으로 잡는다. 나머지는 추적표 경로가 기본이다. 시작할 때만 `--allow A:apps/web/src/`처럼 파일이나 끝에 /가 있는 폴더를 추가할 수 있다. 범위는 점검용이다. 기존 변경과 겹치거나 범위를 벗어나면 검증을 보류한다. Git이 무시한 파일은 제외한다.
+- 위의 Windows 시험 환경을 사용한다. 변경된 웹·공통 클라이언트·시장판 시험 경로에 따라 명령을 고른다. 시장판 작업의 소스 변경이 없으면 기존 회귀 전체를 실행한다. 미등록 경로는 수동 확인한다. 종료 코드 0은 해당 명령 성공이며 새 인수 조건 충족 여부는 별도로 판단한다. 도구 자체 시험은 `python -B -m unittest discover -s tools`로 실행한다.
