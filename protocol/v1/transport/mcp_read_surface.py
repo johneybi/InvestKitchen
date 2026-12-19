@@ -86,11 +86,13 @@ def _context_input(capability: str, payload: dict[str, Any], request: dict[str, 
 class RemoteReadSurface:
     def __init__(self, gateway: ReadOnlyGatewayFacade, config: OAuthResourceConfig, *,
                  strategy_drafts: StrategyDraftStore | None = None,
-                 market_edition_database: Path | None = None) -> None:
+                 market_edition_database: Path | None = None,
+                 market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset()) -> None:
         self.gateway = gateway
         self.config = config
         self.strategy_drafts = strategy_drafts
         self.market_edition_database = market_edition_database.resolve() if market_edition_database is not None else None
+        self.market_edition_intraday_grants = market_edition_intraday_grants
         self.router = LocalToolRouter(gateway)
         for grant in config.grants:
             if not set(grant.portfolio_scope).issubset(gateway.portfolio_ids):
@@ -175,7 +177,10 @@ class RemoteReadSurface:
                 raise ReadSurfaceError("Requested account is not authorized")
             return self.strategy_drafts.read(grant.subject, **arguments)
         if name in EDITION_TOOLS:
-            reader = MarketEditionReader(self.market_edition_database, scope_id=grant.market_edition_scope_id)
+            reader = MarketEditionReader(
+                self.market_edition_database, scope_id=grant.market_edition_scope_id,
+                allow_intraday=(grant.subject, grant.client_id) in self.market_edition_intraday_grants,
+            )
             try:
                 return getattr(reader, name)(**arguments)
             except ValueError:

@@ -1,0 +1,12 @@
+# Add this overlay only to the established market edition reader configuration.
+services:
+  runtime:
+    environment:
+      INVESTKITCHEN_MARKET_EDITION_INTRADAY_GRANTS_FILE: /run/market-edition/intraday-grants.json
+    volumes:
+      - type: bind
+        source: ${INVESTKITCHEN_MARKET_EDITION_INTRADAY_GRANTS_HOST_FILE:?set the approved private intraday read grants file}
+        target: /run/market-edition/intraday-grants.json
+        read_only: true
+        bind:
+          create_host_path: false

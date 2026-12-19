@@ -15,6 +15,12 @@ the same OAuth grant. Check that the service user can read the database but
 cannot write to the database or its directory. Use `--check-config` with the
 existing service options to check the candidate before the service cutover.
 
+For intraday reads add [the intraday overlay](compose.market-edition-intraday.yml) to the existing
+preopen overlay and set `INVESTKITCHEN_MARKET_EDITION_INTRADAY_GRANTS_HOST_FILE` to a private file.
+Use an object with the existing `resource_url` and a `grants` array of `subject`, `client_id`, and
+`scope_id` objects. Each entry must match an existing preopen read grant. Run the same preflight
+before activation. Retain the original OAuth file and preopen overlay for rollback.
+
 See the [Korean runbook](README.ko.md) for complete commands and the
 [client guide](../../docs/gemini-client-usage.md) for the read-only contract.
 

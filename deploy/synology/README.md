@@ -321,6 +321,11 @@ fails and the baseline is restored, use `retry --allow-core-edition-env` after a
 Before releasing a different candidate after rollback, restore the operator environment to match
 the running release. Regular deployments continue to require matching configured environments.
 
+Intraday reads require a separate companion grant named by replacing `.json` on the existing read
+grant with `.intraday.json`. Use the same `instance_id` and `scope_id`, with `permissions` set to
+`["market_edition.intraday.read"]`. Core and Codex each look next to their own preopen grant. Removing
+the companion withdraws intraday reads. Keep the original grant for preopen reads and rollback.
+
 ## Core strategy draft enablement
 
 Verify the independent HTTP browser approval service before enabling strategy drafts in Core.

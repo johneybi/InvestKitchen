@@ -105,6 +105,36 @@ class OAuthResourceConfig(BaseModel):
                      if grant.subject == subject and grant.client_id == client_id), None)
 
 
+class _IntradayReadBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    subject: str = Field(min_length=1)
+    client_id: str = Field(min_length=1)
+    scope_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+class _IntradayReadConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    resource_url: str
+    grants: tuple[_IntradayReadBinding, ...] = Field(min_length=1)
+
+
+def load_market_edition_intraday_grants(path: Path, resource: OAuthResourceConfig) -> frozenset[tuple[str, str]]:
+    """Grant intraday reads only to existing, exactly scoped OAuth identities."""
+    config = _IntradayReadConfig.model_validate_json(path.read_bytes())
+    if config.resource_url != resource.resource_url:
+        raise ValueError("Intraday grants require the same OAuth resource")
+    identities = set()
+    for binding in config.grants:
+        identity = (binding.subject, binding.client_id)
+        grant = resource.grant_for(*identity)
+        if identity in identities or grant is None or binding.scope_id != grant.market_edition_scope_id:
+            raise ValueError("Intraday grant requires an existing exact market edition read grant")
+        identities.add(identity)
+    return frozenset(identities)
+
+
 class JWTTokenVerifier:
     """Verify RS256 JWTs against an explicit local, public-only JWKS snapshot."""
 
