@@ -24,13 +24,17 @@ OWNER_PERMISSIONS = (
     MARKET_EDITION_READ_PERMISSION, THESIS_READ_PERMISSION, THESIS_WRITE_PERMISSION,
     "knowledge.read", MENTOR_HISTORY_READ_PERMISSION, METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION,
 )
-LOCAL_PERMISSIONS = {*OWNER_PERMISSIONS, THESIS_ACCOUNT_WRITE_PERMISSION, "portfolio.read", "portfolio.update"}
+WEB_PERMISSIONS = {"market_edition.import", "watchlist.read", "watchlist.update", "knowledge.write"}
+LOCAL_PERMISSIONS = {*OWNER_PERMISSIONS, *WEB_PERMISSIONS, THESIS_ACCOUNT_WRITE_PERMISSION,
+                     "portfolio.read", "portfolio.update"}
 IDLE_SECONDS = 900
 MAX_SECONDS = 8 * 60 * 60
 
 
 class LocalGrant(ReadGrant):
-    permissions: tuple[ReadPermission | Literal["portfolio.update"], ...] = Field(min_length=1)
+    permissions: tuple[ReadPermission | Literal[
+        "portfolio.update", "market_edition.import", "watchlist.read", "watchlist.update", "knowledge.write",
+    ], ...] = Field(min_length=1)
     portfolio_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
 
     @model_validator(mode="after")
@@ -40,6 +44,14 @@ class LocalGrant(ReadGrant):
         if (bool(scope) != can_read or len(set(scope)) != len(scope)
                 or ("portfolio.update" in self.permissions and not can_read)):
             raise ValueError("Local Portfolio access requires explicit account pairs and read permission")
+        return self
+
+    @model_validator(mode="after")
+    def valid_web_permissions(self):
+        for write, read in (("market_edition.import", MARKET_EDITION_READ_PERMISSION),
+                            ("watchlist.update", "watchlist.read"), ("knowledge.write", "knowledge.read")):
+            if write in self.permissions and read not in self.permissions:
+                raise ValueError("Local write requires the corresponding read permission")
         return self
 
 

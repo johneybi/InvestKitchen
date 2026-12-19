@@ -123,8 +123,9 @@ class MarketEditionReader:
         self._uri = database.resolve().as_uri() + "?mode=ro"
         self._viewer = viewer_editions_url.rstrip("/") if viewer_editions_url else None
 
-    def _find(self, db, *, edition_id=None, stream=None):
-        query = f"SELECT {EDITION_COLUMNS} FROM editions WHERE scope_id = ? AND market = 'KR'"
+    def _find(self, db, *, edition_id=None, stream=None, include_hash=False):
+        columns = EDITION_COLUMNS + (", payload_sha256" if include_hash else "")
+        query = f"SELECT {columns} FROM editions WHERE scope_id = ? AND market = 'KR'"
         if stream is None:
             kind_parameters = ", ".join("?" for _ in self._kinds)
             query += f" AND edition_id = ? AND kind IN ({kind_parameters})"
@@ -142,12 +143,12 @@ class MarketEditionReader:
             raise ValueError("stored edition identifiers disagree")
         return row, payload
 
-    def _read(self, *, edition_id=None, stream=None, comparison_trade_date=None):
+    def _read(self, *, edition_id=None, stream=None, comparison_trade_date=None, include_hash=False):
         with closing(sqlite3.connect(self._uri, uri=True)) as db:
             db.row_factory = sqlite3.Row
             if comparison_trade_date is not None:
                 db.execute("BEGIN")
-            found = self._find(db, edition_id=edition_id, stream=stream)
+            found = self._find(db, edition_id=edition_id, stream=stream, include_hash=include_hash)
             if found is None:
                 return None
             row, payload = found
@@ -270,6 +271,18 @@ class MarketEditionReader:
                 "sources": [{key: source[key] for key in SOURCE_FIELDS if key in source}
                             for source in payload["snapshot"]["sources"]],
             }
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return {"status": "unavailable"}
+
+    def get_original_report(self, *, edition_id: str) -> dict:
+        """Return the original report text and fingerprint for one committed edition."""
+        try:
+            found = self._read(edition_id=edition_id, include_hash=True)
+            if found is None:
+                return {"status": "not_found"}
+            row, payload, _ = found
+            return {"status": "ok", **_fields(row, ("edition_id", "revision", "payload_sha256")),
+                    "body_markdown": payload["report"]["body_markdown"]}
         except (sqlite3.Error, ValueError, TypeError, KeyError):
             return {"status": "unavailable"}
 
