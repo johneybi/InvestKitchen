@@ -10,7 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from protocol.v1.runtime.journal_lock import journal_lock
+from protocol.v1.runtime.journal_lock import journal_lock, replace_with_appended_row
 from protocol.v1.runtime.knowledge_search import APPLICABILITY_STATUSES, known_by
 from protocol.v1.runtime.mentor_history import (
     FOLLOW_UPS, SOURCE_EXCERPT, TRANSITIONS, event_kind, history_metadata, previous_id, speaker_status, t25_excerpt,
@@ -625,12 +625,15 @@ class NativeKnowledgeStore:
                 "committed_at": committed_tp,
             }
             encoded = (canonical_json(entry) + "\n").encode("utf-8")
-            fd = os.open(self.journal_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            try:
-                os.write(fd, encoded)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            if os.name == "nt":
+                replace_with_appended_row(self.journal_path, encoded)
+            else:
+                fd = os.open(self.journal_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                try:
+                    os.write(fd, encoded)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
         return {
             "protocol_version": PROTOCOL_VERSION,
             "generation_id": generation_id,
