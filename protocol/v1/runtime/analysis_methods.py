@@ -161,9 +161,11 @@ def validate_definition(definition, lookup, cutoff):
 class AnalysisMethodStore(ResearchThesisStore):
     review_table = "method_reviews"
 
-    def __init__(self, database, *, lookup, clock):
+    def __init__(self, database, *, lookup=None, lookup_for_scope=None, clock):
         super().__init__(database, clock=clock)
-        self.lookup = lookup
+        if (lookup is None) == (lookup_for_scope is None):
+            raise ValueError("Configure one mentor history lookup")
+        self.lookup_for_scope = lookup_for_scope if lookup_for_scope is not None else lambda scope: lookup
 
     def _session_key(self, token):
         return digest(["analysis_method", token])
@@ -253,7 +255,7 @@ class AnalysisMethodStore(ResearchThesisStore):
             raise ValueError("Fields do not match the requested action")
 
         if decision.definition is not None:
-            evidence, pair = validate_definition(decision.definition, self.lookup, self.now())
+            evidence, pair = validate_definition(decision.definition, self.lookup_for_scope(scope), self.now())
             definition = decision.definition.model_dump()
         else:
             definition, evidence, pair = (before["change"][key] for key in ("definition", "evidence", "independent_pair"))

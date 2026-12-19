@@ -1,0 +1,348 @@
+"""Manage a persistent, loopback-only InvestKitchen research service under Linux/WSL."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import getpass
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+import time
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
+
+from protocol.v1.security.local_research_sessions import LocalResearchSessions, OWNER_PERMISSIONS, read_grants
+
+MODULE = "protocol.v1.deployment.local_research"
+DEFAULT_PORT = 8090
+
+
+class ServiceError(Exception):
+    pass
+
+
+class Profile:
+    def __init__(self, path):
+        self.root = path.resolve()
+        if any((parent / ".git").exists() for parent in (self.root, *self.root.parents)):
+            raise ServiceError("The profile must be outside Git.")
+        self.config = self.root / "config" / "profile.json"
+        self.state = self.root / "state"
+        self.control = self.root / "run"
+        self.pid = self.control / "process.json"
+        self.lock = self.control / "service.lock"
+        self.research = self.state / "research.sqlite"
+        self.editions = self.state / "editions.sqlite"
+        self.knowledge = self.state / "knowledge"
+
+    def prepare(self, *, initialize=False):
+        if initialize:
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_directory(self.root)
+        for path in (self.config.parent, self.state, self.control, self.knowledge):
+            if initialize or path == self.control:
+                path.mkdir(mode=0o700, exist_ok=True)
+            private_directory(path)
+        for path in (self.config, self.research, self.editions, self.pid, self.lock,
+                     self.control / "control.lock", self.control / "service.log"):
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise ServiceError("Profile files must be regular files inside the profile.")
+
+    def settings(self):
+        config = json.loads(self.config.read_text(encoding="utf-8"))
+        if not isinstance(config, dict) or set(config) != {"port", "grants"}:
+            raise ValueError("Invalid profile config")
+        port = config["port"]
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise ValueError("Invalid port")
+        return port, read_grants(config["grants"])
+
+    def prepare_knowledge(self, scope):
+        path = self.knowledge / scope
+        path.mkdir(mode=0o700, exist_ok=True)
+        private_directory(path)
+        if any((path / name).is_symlink() for name in ("knowledge-journal.jsonl", ".knowledge-journal.lock")):
+            raise ServiceError("Knowledge must be stored inside its own scope directory.")
+        return path
+
+    def init(self, args):
+        if self.config.exists():
+            raise ServiceError("Profile already initialized. Its configuration was preserved.")
+        grant = {
+            "subject": args.subject, "permissions": list(OWNER_PERMISSIONS),
+            "research_thesis_scope_id": args.research_scope, "market_edition_scope_id": args.market_scope,
+        }
+        read_grants([grant])
+        if not 1024 <= args.port <= 65535:
+            raise ServiceError("Use a port between 1024 and 65535.")
+        self.prepare_knowledge(args.research_scope)
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.config.parent) as handle:
+                json.dump({"port": args.port, "grants": [grant]}, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+                os.link(handle.name, self.config)
+        except FileExistsError:
+            raise ServiceError("Profile already initialized. Its configuration was preserved.") from None
+        print("Profile initialized. Register its owner's passphrase with password.")
+
+    def password(self, args):
+        self.require_stopped()
+        _, grants = self.settings()
+        if args.subject not in grants:
+            raise ServiceError("Add the subject to the local profile grants first.")
+        if args.password_stdin:
+            password = sys.stdin.readline(514).rstrip("\r\n")
+        else:
+            if not sys.stdin.isatty():
+                raise ServiceError("Use an interactive WSL terminal or supply a private pipe with --password-stdin.")
+            password = getpass.getpass("Passphrase: ")
+            if password != getpass.getpass("Repeat passphrase: "):
+                raise ServiceError("Passphrases did not match.")
+        sessions = LocalResearchSessions(self.research, grants)
+        sessions.initialize()
+        sessions.set_password(args.subject, password)
+        print("Passphrase registered. Previous sessions for this subject were revoked.")
+
+    def revoke_sessions(self):
+        self.require_stopped()
+        _, grants = self.settings()
+        if self.research.exists():
+            sessions = LocalResearchSessions(self.research, grants)
+            sessions.initialize()
+            sessions.revoke_sessions()
+        print("Local sessions revoked.")
+
+    def require_stopped(self):
+        if self.running() is not None:
+            raise ServiceError("Stop the service before changing credentials or revoking sessions.")
+
+    def running(self):
+        with self.lock.open("a+b") as handle:
+            if try_lock(handle):
+                return None
+            try:
+                record = json.loads(self.pid.read_text(encoding="ascii"))
+                if process_start(record["pid"]) == record["start"]:
+                    return record
+            except FileNotFoundError:
+                pass
+            if try_lock(handle):
+                return None
+            raise ServiceError("Service lock is held without a matching process.")
+
+
+def private_directory(path):
+    if path.is_symlink() or not path.is_dir():
+        raise ServiceError("The profile and state directories must be real directories.")
+    info = path.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ServiceError("Profile directories must be owned by the WSL user with mode 0700.")
+
+
+def try_lock(handle):
+    import fcntl
+
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def process_start(pid):
+    # The command name is enclosed in parentheses and can contain spaces.
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+def url(port):
+    return f"http://127.0.0.1:{port}"
+
+
+def ready(port):
+    try:
+        with build_opener(ProxyHandler({})).open(url(port) + "/healthz", timeout=0.5) as response:
+            return json.load(response) == {"status": "ok", "profile": "local-research"}
+    except (URLError, OSError, ValueError):
+        return False
+
+
+def start(profile):
+    if profile.running() is not None:
+        raise ServiceError("Service is already running for this profile.")
+    port, grants = profile.settings()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener, profile.lock.open("a+b") as lock:
+        if not try_lock(lock):
+            raise ServiceError("Service is already running for this profile.")
+        if not profile.research.is_file() or not LocalResearchSessions(profile.research, grants).has_credentials():
+            raise ServiceError("Register a passphrase before starting the service.")
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", port))
+            listener.listen(128)
+        except OSError:
+            raise ServiceError("Could not reserve the configured IPv4 loopback port.") from None
+        with (profile.control / "service.log").open("ab") as log:
+            process = subprocess.Popen(
+                [sys.executable, "-m", MODULE, "--root", str(profile.root), "_serve",
+                 str(listener.fileno()), str(lock.fileno())],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                pass_fds=(listener.fileno(), lock.fileno()),
+            )
+        try:
+            record = {"pid": process.pid, "start": process_start(process.pid), "port": port}
+            profile.pid.write_text(json.dumps(record), encoding="ascii")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and process.poll() is None:
+                if ready(port) and process.poll() is None:
+                    print(f"Running {url(port)}")
+                    return
+                time.sleep(0.1)
+            raise ServiceError("Service failed its startup check. See run/service.log.")
+        except BaseException:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            raise
+
+
+def stop(profile):
+    record = profile.running()
+    if record is None:
+        print("Stopped")
+        return
+    with process_handle(record) as handle:
+        if handle is not None:
+            try:
+                signal.pidfd_send_signal(handle, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if profile.running() is None:
+            print("Stopped")
+            return
+        time.sleep(0.1)
+    raise ServiceError("Service is still stopping. Check status and run/service.log before retrying.")
+
+
+@contextmanager
+def process_handle(record):
+    try:
+        handle = os.pidfd_open(record["pid"])
+    except ProcessLookupError:
+        yield None
+        return
+    try:
+        try:
+            same_process = process_start(record["pid"]) == record["start"]
+        except FileNotFoundError:
+            same_process = False
+        yield handle if same_process else None
+    finally:
+        os.close(handle)
+
+
+def serve(profile, args):
+    import uvicorn
+
+    from protocol.v1.runtime.market_edition_store import MarketEditionStore
+    from protocol.v1.runtime.native_knowledge_store import NativeKnowledgeStore
+    from protocol.v1.transport.mcp_http import create_local_research_app
+
+    port, grants = profile.settings()
+    with socket.socket(fileno=args.socket_fd) as listener, os.fdopen(args.lock_fd, "a+b") as lock:
+        inherited, expected = os.fstat(lock.fileno()), profile.lock.stat()
+        if (listener.getsockname() != ("127.0.0.1", port)
+                or (inherited.st_dev, inherited.st_ino) != (expected.st_dev, expected.st_ino) or not try_lock(lock)):
+            raise ServiceError("Service requires the controller's pre-bound loopback listener and lock.")
+        sessions = LocalResearchSessions(profile.research, grants)
+        sessions.initialize()
+        MarketEditionStore(profile.editions).initialize()
+        knowledge = {}
+        for scope in {grant.research_thesis_scope_id for grant in grants.values()} - {None}:
+            store = NativeKnowledgeStore(profile.prepare_knowledge(scope))
+            store.read_journal()
+            knowledge[scope] = store
+        app = create_local_research_app(sessions, port=port, market_edition_database=profile.editions,
+                                        knowledge_for_scope=knowledge.__getitem__)
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, access_log=False, log_level="warning",
+                                 proxy_headers=False, ws="none", timeout_graceful_shutdown=8)
+        uvicorn.Server(config).run(sockets=[listener])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path.home() / ".local/share/investkitchen")
+    commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init")
+    init.add_argument("--subject", required=True)
+    init.add_argument("--research-scope", required=True)
+    init.add_argument("--market-scope", required=True)
+    init.add_argument("--port", type=int, default=DEFAULT_PORT)
+    password = commands.add_parser("password")
+    password.add_argument("subject")
+    password.add_argument("--password-stdin", action="store_true")
+    for command in ("start", "status", "stop", "restart", "revoke-sessions"):
+        commands.add_parser(command)
+    worker = commands.add_parser("_serve")
+    worker.add_argument("socket_fd", type=int)
+    worker.add_argument("lock_fd", type=int)
+    args = parser.parse_args(argv)
+    if sys.platform != "linux" or not hasattr(os, "pidfd_open"):
+        parser.error("Use Linux/WSL2 with Python 3.11+ and pidfd support.")
+    os.umask(0o077)
+    try:
+        profile = Profile(args.root)
+        profile.prepare(initialize=args.command == "init")
+        if args.command == "_serve":
+            serve(profile, args)
+            return 0
+        with (profile.control / "control.lock").open("a+b") as controller:
+            import fcntl
+
+            fcntl.flock(controller, fcntl.LOCK_EX)
+            if args.command == "init":
+                profile.init(args)
+            elif args.command == "password":
+                profile.password(args)
+            elif args.command == "revoke-sessions":
+                profile.revoke_sessions()
+            elif args.command == "start":
+                start(profile)
+            elif args.command == "stop":
+                stop(profile)
+            elif args.command == "restart":
+                stop(profile)
+                start(profile)
+            else:
+                record = profile.running()
+                if record is None:
+                    print("Stopped")
+                    return 1
+                if not ready(record["port"]):
+                    raise ServiceError("Service process is running but HTTP health is unavailable.")
+                print(f'Running {url(record["port"])}')
+    except ServiceError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error):
+        print("Local service configuration or state error. Check the private profile and run/service.log.",
+              file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
