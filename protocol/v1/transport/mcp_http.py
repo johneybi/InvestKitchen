@@ -34,6 +34,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from protocol.v1.runtime.market_edition_reader import MarketEditionReader
+from protocol.v1.runtime.private_research import PrivateResearchRejected, PrivateResearchService, PrivateResearchStore, SCOPE_FIELD, instant
 from protocol.v1.runtime.research_thesis_store import ResearchThesisStore
 from protocol.v1.runtime.strategy_draft import ACTION as SAVE_DRAFT, StrategyDraftService, StrategyDraftStore
 from protocol.v1.security.oauth_resource import (
@@ -43,6 +44,7 @@ from protocol.v1.security.oauth_resource import (
 from protocol.v1.transport.client_schema import client_tool_schema
 from protocol.v1.transport.http_diagnostics import TransportDiagnostics, private_transport_diagnostics
 from protocol.v1.transport.mcp_read_surface import READ_TOOLS, ReadSurfaceError, RemoteReadSurface
+from protocol.v1.transport.private_research_tools import APPLY_PRIVATE, PREVIEW_PRIVATE
 from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, PREVIEW_DRAFT
 from protocol.v1.transport.research_thesis_http import ResearchThesisHTTP
 
@@ -153,14 +155,15 @@ class DiagnosticTokenVerifier:
 
 def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWriteSurface | None = None,
                     strategy_drafts: StrategyDraftStore | None = None,
+                    private_research: PrivateResearchStore | None = None,
                     market_edition_database: Path | None = None,
                     market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset(),
                     research_theses: ResearchThesisStore | None = None,
                     diagnostics: TransportDiagnostics | None = None, write_input_format: str = "object"):
     if write_input_format not in {"object", "json-string"} or (write_input_format == "json-string" and writes is None):
         raise ValueError("Invalid HTTP write input format")
-    if gateway is None and (writes is not None or strategy_drafts is not None or market_edition_database is not None
-                            or market_edition_intraday_grants
+    if gateway is None and (writes is not None or strategy_drafts is not None or private_research is not None
+                            or market_edition_database is not None or market_edition_intraday_grants
                             or any(set(grant.permissions) != {THESIS_READ_PERMISSION} for grant in verifier.config.grants)):
         raise ValueError("Research-only mode requires read-only thesis grants")
     if writes is not None:
@@ -172,7 +175,7 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     if writes is not None and writes.resource != verifier.config:
         raise ValueError("Read and write OAuth resource bindings must match")
     surface = RemoteReadSurface(gateway, verifier.config, strategy_drafts=strategy_drafts,
-                                market_edition_database=market_edition_database,
+                                private_research=private_research, market_edition_database=market_edition_database,
                                 market_edition_intraday_grants=market_edition_intraday_grants,
                                 research_theses=research_theses)
     thesis_writes = research_theses is not None and any(
@@ -275,6 +278,10 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
             "it automatically refreshes an expired short cache without preview/apply or human confirmation. "
             "Match broker names and account types against returned facts, keeping portfolios separate. "
             "Use fresh reads for current-state follow-ups and preserve source dates, missing data and conflicts. "
+            "For an authorized account's saved research, use get_private_strategy_briefings and "
+            "get_personal_observation_conditions when available. Keep the results in the selected account's private conversation. "
+            "Open each pinned thesis by exact version. Use check_personal_observation_pre for a saved condition, "
+            "and honor a request to skip. These records have advisory authority. Active Plan changes need a separate review. "
             "Do not require a new brokerage login or account-sync approval for a read. " + (
             "Only explicitly granted native updates are available. Preview first, present approval_url to the user, "
             "wait for their independent NAS browser approval, then apply the exact preview and confirm read-back. "
@@ -333,6 +340,25 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     return app
 
 
+def check_private_research_references(update, *, owner, thesis_scope, research_theses, strategy_drafts):
+    row = update["record"]
+    if update["kind"] == "briefing":
+        pins = row["research"]
+        cutoff = instant(row["as_of"])
+    else:
+        pins = [row["research"]] if "research" in row else []
+        cutoff = instant(row["reference_as_of"])
+    if pins and (research_theses is None or thesis_scope is None or any(
+            not research_theses.available_pin(thesis_scope, pin["thesis_id"], pin["version"], cutoff.isoformat())
+            for pin in pins)):
+        raise PrivateResearchRejected("private_research_thesis_pin_unavailable")
+    if "draft" in row:
+        draft = strategy_drafts.read(owner, update["portfolio_id"], update["account_id"], **row["draft"]) if strategy_drafts else {}
+        saved = draft.get("saved")
+        if saved is None or instant(saved["saved_at"]["value"]) > cutoff:
+            raise PrivateResearchRejected("private_research_draft_pin_unavailable")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oauth-config", type=Path, required=True)
@@ -364,6 +390,8 @@ def main() -> int:
                         help="Separate private SQLite database for browser-approved theses and HTTP reads")
     parser.add_argument("--strategy-draft-root", type=Path,
                         help="Private strategy draft directory for grant-scoped HTTP reads and browser-approved saves")
+    parser.add_argument("--private-research-root", type=Path,
+                        help="Separate private directory for account briefings and observation conditions")
     parser.add_argument("--tunnel-draft-config", type=Path, help="Private operator/account bindings from the stdio tunnel")
     parser.add_argument("--tunnel-draft-review-root", type=Path, help="Shared private tunnel review directory for browser approvals")
     parser.add_argument("--market-edition-database", type=Path,
@@ -429,7 +457,7 @@ def main() -> int:
                             account_observation_key_file=args.account_observation_key_file,
                             account_observation_read_only=args.account_observation_read_only)
         if args.research_only:
-            if (args.research_thesis_database is None or args.write_config or args.strategy_draft_root
+            if (args.research_thesis_database is None or args.write_config or args.strategy_draft_root or args.private_research_root
                     or market_edition_database or args.market_provider != "none" or account_bindings is not None
                     or args.tunnel_draft_config or args.tunnel_draft_review_root or account_secrets
                     or any(set(grant.permissions) != {THESIS_READ_PERMISSION} for grant in verifier.config.grants)):
@@ -457,6 +485,28 @@ def main() -> int:
             if any(path == strategy_drafts.root or path.is_relative_to(strategy_drafts.root)
                    or strategy_drafts.root.is_relative_to(path) for path in map(Path.resolve, protected)):
                 raise ValueError("Strategy drafts require a separate private directory")
+        private_research = None
+        if args.private_research_root is not None:
+            private_research = PrivateResearchStore(args.private_research_root)
+            protected = [Path(__file__).resolve().parents[3], *(path.resolve() for name, path in vars(args).items()
+                        if isinstance(path, Path) and name != "private_research_root")]
+            if any(path.is_relative_to(private_research.root) or private_research.root.is_relative_to(path)
+                   for path in protected):
+                raise ValueError("Private research records require a separate private directory")
+        research_theses = None
+        if args.research_thesis_database is not None:
+            research_theses = ResearchThesisStore(args.research_thesis_database, read_only=args.research_only)
+            protected = [Path(__file__).resolve().parents[3], args.runtime_root, args.personal_data_root]
+            protected.extend(path for name, path in vars(args).items()
+                             if isinstance(path, Path) and name != "research_thesis_database")
+            database = research_theses.database
+            if any(database.is_relative_to(path) or path.is_relative_to(database)
+                   for path in map(Path.resolve, protected)):
+                raise ValueError("Research theses require a separate private database")
+            if args.check_config or args.research_only:
+                research_theses.check()
+            else:
+                research_theses.initialize()
         writes = None
         if bool(args.write_config) != bool(args.approval_store_root):
             raise ValueError("Write configuration and approval store must be supplied together")
@@ -485,12 +535,12 @@ def main() -> int:
         if args.write_config is not None:
             from protocol.v1.security.trusted_approval import TrustedApprovalStore
             from protocol.v1.transport.mcp_confirmed_writes import (
-                APPLY_TOOLS, UPDATE_TOOLS, ConfirmedWriteConfig, ConfirmedWriteSurface,
+                APPLY_TOOLS, RECORD_ACTIONS, UPDATE_TOOLS, ConfirmedWriteConfig, ConfirmedWriteSurface,
             )
             from protocol.v1.transport.client_write_format import WRITE_CONTRACT_TOOL
 
             config = ConfirmedWriteConfig.model_validate_json(args.write_config.read_text())
-            if args.native_store_root is None and any(set(grant.permissions) - {SAVE_DRAFT} for grant in config.grants):
+            if args.native_store_root is None and any(set(grant.permissions) - RECORD_ACTIONS for grant in config.grants):
                 raise ValueError("Native stores are required for other confirmed writes")
             config.validate_read_grants(verifier.config)
             approval_root = args.approval_store_root.resolve()
@@ -519,14 +569,14 @@ def main() -> int:
                                 "permissions": [*grant.permissions, "operation.approve"],
                                 "portfolio_scope": list(grant.portfolio_scope),
                                 "tool_allowlist": [name for name in [*sorted(UPDATE_TOOLS), *APPLY_TOOLS]
-                                                   if name not in {PREVIEW_DRAFT, APPLY_DRAFT}],
+                                                   if name not in {PREVIEW_DRAFT, APPLY_DRAFT, PREVIEW_PRIVATE, APPLY_PRIVATE}],
                                 "issued_at": now, "expires_at": expiry}
                 if grant.knowledge_registration == "append_only":
                     native_grant["request_policy"] = {"knowledge_registration": "append_only"}
                 return principal, native_grant, approval_root / binding
 
             def writer_factory(grant):
-                if set(grant.permissions) == {SAVE_DRAFT}:
+                if set(grant.permissions).issubset(RECORD_ACTIONS):
                     return gateway
                 principal, native_grant, authority_root = write_authority(grant)
                 return build_reference_gateway(**runtime_args, approval_store_root=authority_root,
@@ -538,24 +588,26 @@ def main() -> int:
                 native_grant["strategy_draft_account_scope"] = [scope.model_dump() for scope in grant.strategy_draft_account_scope]
                 return StrategyDraftService(strategy_drafts, TrustedApprovalStore(authority_root), principal, native_grant)
 
+            def private_research_writer(grant):
+                principal, native_grant, authority_root = write_authority(grant)
+                native_grant[SCOPE_FIELD] = [scope.model_dump() for scope in grant.private_research_account_scope]
+                read_grant = verifier.config.grant_for(*grant.identity)
+
+                def check_references(update):
+                    account = {key: update[key] for key in ("portfolio_id", "account_id")}
+                    allowed_drafts = any(scope.model_dump() == account for scope in read_grant.strategy_draft_account_scope)
+                    check_private_research_references(update, owner=grant.subject,
+                        thesis_scope=read_grant.research_thesis_scope_id, research_theses=research_theses,
+                        strategy_drafts=strategy_drafts if allowed_drafts else None)
+
+                return PrivateResearchService(private_research, TrustedApprovalStore(authority_root), principal, native_grant,
+                                              check_references=check_references)
+
             writes = ConfirmedWriteSurface(verifier.config, config, writer_factory,
                                            audit_root=approval_root / "browser-confirmations",
                                            strategy_draft_factory=draft_writer_factory if strategy_drafts is not None else None,
+                                           private_research_factory=private_research_writer if private_research is not None else None,
                                            tunnel_drafts=tunnel_drafts)
-        research_theses = None
-        if args.research_thesis_database is not None:
-            research_theses = ResearchThesisStore(args.research_thesis_database, read_only=args.research_only)
-            protected = [Path(__file__).resolve().parents[3], args.runtime_root, args.personal_data_root]
-            protected.extend(path for name, path in vars(args).items()
-                             if isinstance(path, Path) and name != "research_thesis_database")
-            database = research_theses.database
-            if any(database.is_relative_to(path) or path.is_relative_to(database)
-                   for path in map(Path.resolve, protected)):
-                raise ValueError("Research theses require a separate private database")
-            if args.check_config or args.research_only:
-                research_theses.check()
-            else:
-                research_theses.initialize()
         diagnostics = None
         if args.transport_diagnostics_root is not None:
             protected = [args.runtime_root, args.personal_data_root, args.manifest,
@@ -567,12 +619,13 @@ def main() -> int:
                 args.write_config, args.approval_store_root, args.strategy_draft_root,
                 args.tunnel_draft_config, args.tunnel_draft_review_root, args.token_introspection_config,
                 market_edition_database, args.market_edition_intraday_grants, args.research_thesis_database,
+                args.private_research_root,
             ) if path is not None)
             diagnostics = private_transport_diagnostics(args.transport_diagnostics_root, protected,
                 set(READ_TOOLS) | (UPDATE_TOOLS | APPLY_TOOLS.keys() | {WRITE_CONTRACT_TOOL}
                                    if writes is not None else set()))
         app = create_http_app(gateway, verifier, writes=writes, strategy_drafts=strategy_drafts,
-                              market_edition_database=market_edition_database,
+                              private_research=private_research, market_edition_database=market_edition_database,
                               market_edition_intraday_grants=intraday_grants, research_theses=research_theses,
                               diagnostics=diagnostics, write_input_format=args.write_input_format)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error):
