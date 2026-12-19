@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from protocol.v1.adapters.common import digest
 from protocol.v1.runtime.knowledge_search import KnowledgeSearchFilters, knowledge_time_bounds, search_text
 from protocol.v1.runtime.knowledge_source_evidence import SOURCE_EXCERPT
+from protocol.v1.runtime.whisper_reference import TranscriptPin
 
 if TYPE_CHECKING:
     from protocol.v1.runtime.native_knowledge_store import NativeKnowledgeStore
@@ -63,13 +64,16 @@ def _source(claim, excerpt):
     source = excerpt["source"]
     version = source["document_id"]
     publisher = source["provider_or_publisher"]
+    reference = source.get("url_or_external_id")
+    transcript_pin = TranscriptPin.parse(reference)
     return {
         "source_id": version,
         "version_id": version,
         "evidence_id": excerpt["evidence_id"],
         "claim_id": claim["claim_id"],
         "publisher": publisher if publisher != "user-paste" else None,
-        "url": _public_url(source.get("url_or_external_id")),
+        "url": None if transcript_pin else _public_url(reference),
+        **({"transcript_ref": reference} if transcript_pin else {}),
         "published_at": excerpt.get("published_at"),
         "locator": excerpt["source_locator"],
         "excerpt": excerpt["content_ref_or_value"],
@@ -102,7 +106,8 @@ def _origin(claim_id, records):
     if history_metadata(claim).get("source_role") != "original":
         return None
     source = _source(claim, excerpt)
-    if (source["publisher"] is None or (source["url"] is None and not knowledge_time_bounds(source["published_at"]))
+    if (source["publisher"] is None or
+            (source["url"] is None and not source.get("transcript_ref") and not knowledge_time_bounds(source["published_at"]))
             or source["verification"] == "conflicted"):
         return None
     root = _chain(endpoint, records, lambda row: row.get("supersedes_claim_id"))
@@ -111,6 +116,12 @@ def _origin(claim_id, records):
     # The explicit correction links editions of this origin. Each citation still pins its own edition.
     source["source_id"] = records[root][1]["source"]["document_id"]
     return source
+
+
+def _recorded_speaker_status(claim, excerpt):
+    if TranscriptPin.parse(excerpt["source"].get("url_or_external_id")):
+        return "uncertain" if claim.get("speaker") else "unknown"
+    return speaker_status(claim)
 
 
 def read_mentor_history(store: NativeKnowledgeStore, args, *, limit: int):
@@ -144,7 +155,7 @@ def read_mentor_history(store: NativeKnowledgeStore, args, *, limit: int):
     for key, (claim, excerpt) in records.items():
         if args.get("claim_id", key) != key:
             continue
-        if mentor and (speaker_status(claim) != "attributed" or search_text(claim["speaker"]) != mentor):
+        if mentor and (_recorded_speaker_status(claim, excerpt) != "attributed" or search_text(claim["speaker"]) != mentor):
             continue
         if event_kind(claim) in FOLLOW_UPS and _chain(key, records, previous_id) is None:
             continue
@@ -186,7 +197,7 @@ def read_mentor_history(store: NativeKnowledgeStore, args, *, limit: int):
             "initial_claim_id": initial, "previous_claim_id": predecessor if predecessor in records else None,
             "subject_refs": claim["subject_refs"], "horizon": claim.get("horizon"), "event_time": event_time,
             "valid_until": claim.get("valid_until"), "speaker": claim.get("speaker"),
-            "speaker_status": speaker_status(claim), "statement": claim["statement"],
+            "speaker_status": _recorded_speaker_status(claim, excerpt), "statement": claim["statement"],
             "conditions": claim["conditions"], "invalidation": claim["invalidation"],
             "reason": meta.get("reason"), "source": source,
             "source_role": meta.get("source_role", "uncertain"),
