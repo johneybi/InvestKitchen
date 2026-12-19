@@ -9,7 +9,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from protocol.v1.runtime.research_thesis_store import ThesisError
-from protocol.v1.transport.research_thesis_http import TOKEN, body, page
+from protocol.v1.transport.http_common import TOKEN, body, page
 
 API = "/api/v1/local-session"
 LOGIN = "/login"
@@ -146,11 +146,14 @@ class LocalSessionHTTP:
         response.delete_cookie(self.cookie, httponly=True, samesite="strict")
         return response
 
-    def routes(self):
-        return [
+    def routes(self, *, include_pages=True):
+        pages = [
             Route(LOGIN, self.login_page, methods=["GET"]),
             Route(LOGIN, self.login, methods=["POST"]),
             Route("/login/complete", self.login_complete, methods=["GET"]),
+        ] if include_pages else []
+        return [
+            *pages,
             Route(API, self.status, methods=["GET"]),
             Route(API, self.login, methods=["POST"]),
             Route(API + "/refresh", self.refresh, methods=["POST"]),

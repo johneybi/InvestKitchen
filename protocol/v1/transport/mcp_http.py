@@ -52,14 +52,12 @@ from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, PREVIEW_DRAF
 from protocol.v1.transport.analysis_method_http import AnalysisMethodHTTP
 from protocol.v1.runtime.analysis_methods import AnalysisMethodStore, history_lookup
 from protocol.v1.security.oauth_resource import METHOD_READ_PERMISSION, METHOD_WRITE_PERMISSION, METHOD_WRITE_SCOPE
+from protocol.v1.transport.market_edition_http import DETAIL_PATH, edition_detail
 from protocol.v1.transport.research_thesis_http import ResearchThesisHTTP, positive_int, query_args
 from protocol.v1.transport.whisper_excerpt_http import whisper_excerpt_route
 
 if TYPE_CHECKING:
     from protocol.v1.transport.mcp_confirmed_writes import ConfirmedWriteSurface
-
-
-MARKET_EDITION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def _read_auth_middleware(surface):
@@ -80,32 +78,17 @@ async def _read_route_grant(request, surface, local_session):
 
 def _market_edition_route(surface: RemoteReadSurface | None, database: Path, *, local_session=None) -> Route:
 
-    def read_edition(edition_id: str, scope_id: str, allow_intraday: bool) -> dict:
-        reader = MarketEditionReader(database, scope_id=scope_id, allow_intraday=allow_intraday)
-        return reader.get_market_edition_detail(edition_id=edition_id)
-
     async def get_edition(request):
         try:
             grant = await _read_route_grant(request, surface, local_session)
         except ReadSurfaceError:
             return JSONResponse({"error": "invalid_token"}, status_code=401,
                                 headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
-        if grant.market_edition_scope_id is None:
-            return JSONResponse({"error": "forbidden"}, status_code=403)
-        edition_id = request.path_params["edition_id"]
-        if MARKET_EDITION_ID.fullmatch(edition_id) is None:
-            return JSONResponse({"error": "not_found"}, status_code=404)
         allow_intraday = surface is not None and (grant.subject, grant.client_id) in surface.market_edition_intraday_grants
-        result = await anyio.to_thread.run_sync(
-            read_edition, edition_id, grant.market_edition_scope_id, allow_intraday,
-        )
-        if result["status"] == "not_found":
-            return JSONResponse({"error": "not_found"}, status_code=404)
-        if result["status"] != "ok":
-            return JSONResponse({"error": "unavailable"}, status_code=503)
-        return JSONResponse(result)
+        return await edition_detail(database, grant.market_edition_scope_id, request.path_params["edition_id"],
+                                    allow_intraday=allow_intraday)
 
-    return Route("/api/v1/market-editions/{edition_id}", get_edition, methods=["GET"],
+    return Route(DETAIL_PATH, get_edition, methods=["GET"],
                  middleware=_read_auth_middleware(surface))
 
 

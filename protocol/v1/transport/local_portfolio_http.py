@@ -21,7 +21,7 @@ from protocol.v1.runtime.portfolio_update_service import (
     PortfolioUpdateError, accept_portfolio_update, build_portfolio_update_preview, new_approval,
 )
 from protocol.v1.runtime.research_thesis_store import ThesisError, token_matches
-from protocol.v1.transport.research_thesis_http import TOKEN, body
+from protocol.v1.transport.http_common import TOKEN, body
 
 API = "/api/v1/manual-portfolios"
 REVIEW = "/portfolio-update-review"
