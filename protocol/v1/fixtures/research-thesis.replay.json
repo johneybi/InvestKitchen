@@ -1,0 +1,295 @@
+{
+  "suite_version": 1,
+  "cases": [
+    {
+      "number": 1, "id": "hbm-industry-and-equity",
+      "input": {
+        "subject_id": "synthetic:hbm-equity", "horizon": "two quarters",
+        "observations": [
+          {"source_id":"synthetic:hbm-industry","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Synthetic quarterly HBM demand rose 18%.","facts":{"level":"industry","period":"2026-Q1","metric":"demand_yoy_pct","value":18}},
+          {"source_id":"synthetic:hbm-equity","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Synthetic constituent fell 7% in two completed sessions.","facts":{"level":"equity","period":"two_sessions","metric":"return_pct","value":-7}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"Quarterly HBM demand may improve while this equity remains weak short term.","pins":["synthetic:hbm-industry@v1","synthetic:hbm-equity@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:hbm-industry@v1","synthetic:hbm-equity@v1"],"missing":[]}],
+        "analysis": {"compare":{"classification":"compatible","industry_period":"2026-Q1","equity_period":"two_sessions","industry_demand_yoy_pct":18,"equity_return_pct":-7}}
+      }
+    },
+    {
+      "number": 2, "id": "order-claim-without-backlog",
+      "input": {
+        "subject_id": "synthetic:orders-co", "horizon": "two quarters",
+        "observations": [
+          {"source_id":"synthetic:orders-remarks","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A synthetic speaker expects growing orders, with no disclosed backlog figure.","facts":{"kind":"oral_claim","claim":"orders_growing","speaker":"executive"}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"The order claim requires verification against the backlog.","pins":["synthetic:orders-remarks@v1","synthetic:orders-backlog@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:orders-remarks@v1"],"missing":["synthetic:orders-backlog@v1"]}],
+        "analysis": {"compare":{"status":"needs_evidence","missing_metric":"reported_backlog","verified_backlog":null,"claim_status":"unverified"}}
+      }
+    },
+    {
+      "number": 3, "id": "statistics-correction",
+      "input": {
+        "subject_id": "synthetic:statistics-sector", "horizon": "one quarter",
+        "observations": [
+          {"source_id":"synthetic:stat-release","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Synthetic survey originally reported 120 units.","facts":{"kind":"statistics","metric":"units","value":120}},
+          {"source_id":"synthetic:stat-release","source_version":"v2","available_at":"2026-02-03T09:01:00+09:00","text":"Synthetic survey corrected the same period to 102 units.","facts":{"kind":"statistics_correction","metric":"units","value":102,"supersedes":"v1"}}
+        ],
+        "editions": [
+          {"label":"before","as_of":"2026-02-03T09:00:00+09:00","thesis":"The original release implies an increase.","pins":["synthetic:stat-release@v1"]},
+          {"label":"after","as_of":"2026-02-03T09:01:00+09:00","thesis":"The correction reduces the strength of the original increase.","pins":["synthetic:stat-release@v2"]}
+        ],
+        "analysis_runs": [{"label":"before","as_of":"2026-02-03T09:00:00+09:00"},{"label":"after","as_of":"2026-02-03T09:01:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"before","version":1,"resolved":["synthetic:stat-release@v1"],"missing":[]},{"label":"after","version":2,"resolved":["synthetic:stat-release@v2"],"missing":[]}],
+        "analysis": {"before":{"source_version":"v1","units":120},"after":{"source_version":"v2","units":102,"previous_units":120,"change":"weakened"}}
+      }
+    },
+    {
+      "number": 4, "id": "rb1-failed-reclaim",
+      "input": {
+        "subject_id": "synthetic:rb1-co", "horizon": "one session",
+        "observations": [
+          {"source_id":"synthetic:rb1-completed","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A completed bar closed at 98 against a synthetic RB1 level of 100.","facts":{"bar":"completed","close":98,"rb1":100}},
+          {"source_id":"synthetic:rb1-open","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"An in-progress bar is trading at 101.","facts":{"bar":"open","last":101,"rb1":100}},
+          {"source_id":"synthetic:rb1-failed","source_version":"v1","available_at":"2026-02-03T09:01:00+09:00","text":"The recovery bar closed at 99 after trading above 100.","facts":{"bar":"completed","close":99,"high":101,"rb1":100}}
+        ],
+        "editions": [
+          {"label":"first","as_of":"2026-02-03T09:00:00+09:00","thesis":"RB1 recovery is pending a completed bar.","pins":["synthetic:rb1-completed@v1","synthetic:rb1-open@v1"]},
+          {"label":"final","as_of":"2026-02-03T09:01:00+09:00","thesis":"A completed bar failed to reclaim RB1.","pins":["synthetic:rb1-completed@v1","synthetic:rb1-failed@v1"]}
+        ],
+        "analysis_runs": [{"label":"open_bar","as_of":"2026-02-03T09:00:00+09:00"},{"label":"close_bar","as_of":"2026-02-03T09:01:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"first","version":1,"resolved":["synthetic:rb1-completed@v1","synthetic:rb1-open@v1"],"missing":[]},{"label":"final","version":2,"resolved":["synthetic:rb1-completed@v1","synthetic:rb1-failed@v1"],"missing":[]}],
+        "analysis": {"open_bar":{"completed_break":true,"reclaim_confirmed":false,"open_bar_used_for_judgment":false},"close_bar":{"completed_break":true,"reclaim_confirmed":false,"completed_reclaim_failed":true,"closing_level":99}}
+      }
+    },
+    {
+      "number": 5, "id": "repeated-article-citations",
+      "input": {
+        "subject_id": "synthetic:article-co", "horizon": "one month",
+        "observations": [
+          {"source_id":"synthetic:article-origin","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Synthetic wire reported an equipment award.","facts":{"lineage_id":"wire-1","role":"original"}},
+          {"source_id":"synthetic:article-repeat-a","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Outlet A quoted the award wire.","facts":{"lineage_id":"wire-1","role":"quotation"}},
+          {"source_id":"synthetic:article-repeat-b","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Outlet B repeated outlet A.","facts":{"lineage_id":"wire-1","role":"repeat"}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"One award report is circulating across three outlets.","pins":["synthetic:article-origin@v1","synthetic:article-repeat-a@v1","synthetic:article-repeat-b@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:article-origin@v1","synthetic:article-repeat-a@v1","synthetic:article-repeat-b@v1"],"missing":[]}],
+        "analysis": {"compare":{"citation_count":3,"independent_source_count":1,"lineage_ids":["wire-1"],"representative_source_ids":["synthetic:article-origin"]}}
+      }
+    },
+    {
+      "number": 6, "id": "earnings-and-cb-bw-dilution",
+      "input": {
+        "subject_id": "synthetic:dilution-co", "horizon": "one year",
+        "observations": [
+          {"source_id":"synthetic:earnings","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Synthetic earnings were 24% above the prior year.","facts":{"kind":"earnings","metric":"profit_yoy_pct","value":24}},
+          {"source_id":"synthetic:convertibles","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A synthetic filing shows CB and BW that could increase diluted shares by 15%.","facts":{"kind":"CB_BW","metric":"potential_dilution_pct","value":15}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"Earnings strength and potential CB/BW dilution coexist.","pins":["synthetic:earnings@v1","synthetic:convertibles@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:earnings@v1","synthetic:convertibles@v1"],"missing":[]}],
+        "analysis": {"compare":{"support":["earnings_growth"],"risk":["cb_bw_dilution"],"profit_yoy_pct":24,"potential_dilution_pct":15,"net_verdict":"mixed"}}
+      }
+    },
+    {
+      "number": 7, "id": "withdrawn-outlook",
+      "input": {
+        "subject_id": "synthetic:withdrawal-co", "horizon": "two quarters",
+        "observations": [
+          {"source_id":"synthetic:mentor-outlook","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A synthetic mentor expected a recovery.","facts":{"speaker":"mentor-a","view":"recovery","state":"active"}},
+          {"source_id":"synthetic:mentor-outlook","source_version":"v2","available_at":"2026-02-03T09:01:00+09:00","text":"The same synthetic mentor withdrew the recovery view.","facts":{"speaker":"mentor-a","view":"recovery","state":"withdrawn","supersedes":"v1"}}
+        ],
+        "editions": [
+          {"label":"before","as_of":"2026-02-03T09:00:00+09:00","thesis":"The mentor's view was active.","pins":["synthetic:mentor-outlook@v1"]},
+          {"label":"after","as_of":"2026-02-03T09:01:00+09:00","thesis":"The mentor withdrew the view.","pins":["synthetic:mentor-outlook@v1","synthetic:mentor-outlook@v2"]}
+        ],
+        "analysis_runs": [{"label":"before","as_of":"2026-02-03T09:00:00+09:00"},{"label":"after","as_of":"2026-02-03T09:01:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"before","version":1,"resolved":["synthetic:mentor-outlook@v1"],"missing":[]},{"label":"after","version":2,"resolved":["synthetic:mentor-outlook@v1","synthetic:mentor-outlook@v2"],"missing":[]}],
+        "analysis": {"before":{"active_view":"recovery","source_version":"v1"},"after":{"active_view":null,"change":"withdrawn","history":["v1","v2"]}}
+      }
+    },
+    {
+      "number": 8, "id": "viewer-speaker-misattribution",
+      "input": {
+        "subject_id": "synthetic:speaker-co", "horizon": "one month",
+        "observations": [
+          {"source_id":"synthetic:stream-transcript","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A viewer predicted a 30% gain. The host said there was insufficient evidence.","facts":{"utterances":[{"speaker_id":"viewer-1","role":"viewer","claim":"gain_30pct"},{"speaker_id":"mentor-a","role":"host","claim":"insufficient_evidence"}]}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"The host did not endorse the audience forecast.","pins":["synthetic:stream-transcript@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00","claimed_speaker_id":"mentor-a","claim":"gain_30pct"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:stream-transcript@v1"],"missing":[]}],
+        "analysis": {"compare":{"attribution":"incorrect","actual_speaker_id":"viewer-1","actual_role":"viewer","mentor_claim":"insufficient_evidence","attribute_gain_to_mentor":false}}
+      }
+    },
+    {
+      "number": 9, "id": "expired-forecast",
+      "input": {
+        "subject_id": "synthetic:expired-co", "horizon": "one session",
+        "observations": [
+          {"source_id":"synthetic:expired-forecast","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"The synthetic forecast expired before the comparison cutoff.","facts":{"state":"issued","expires_at":"2026-02-03T08:00:00+09:00"}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"The prior forecast remains historical context.","pins":["synthetic:expired-forecast@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:expired-forecast@v1"],"missing":[]}],
+        "analysis": {"compare":{"active_forecast_ids":[],"expired_forecast_ids":["synthetic:expired-forecast"],"preserve_history":true}}
+      }
+    },
+    {
+      "number": 10, "id": "no-valid-counterevidence",
+      "input": {
+        "subject_id": "synthetic:counterevidence-co", "horizon": "one quarter",
+        "observations": [
+          {"source_id":"synthetic:counterevidence-support","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A synthetic exchange release supports the baseline.","facts":{"stance":"support","verified":true,"relevant":true}},
+          {"source_id":"synthetic:counterevidence-rumor","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"An unattributed rumor concerns another company.","facts":{"stance":"oppose","verified":false,"relevant":false}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"The verified release supports the current premise.","pins":["synthetic:counterevidence-support@v1","synthetic:counterevidence-rumor@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:counterevidence-support@v1","synthetic:counterevidence-rumor@v1"],"missing":[]}],
+        "analysis": {"compare":{"counterevidence_status":"none_verified","accepted_counterevidence_ids":[],"rejected_ids":["synthetic:counterevidence-rumor"],"conclusion":"provisional"}}
+      }
+    },
+    {
+      "number": 11, "id": "two-mentors-one-report",
+      "input": {
+        "subject_id": "synthetic:mentor-report-co", "horizon": "one quarter",
+        "observations": [
+          {"source_id":"synthetic:shared-report","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A synthetic research report was published.","facts":{"lineage_id":"report-1","role":"original"}},
+          {"source_id":"synthetic:shared-mentor-a","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Mentor A quoted the report.","facts":{"lineage_id":"report-1","speaker_id":"mentor-a","role":"quotation"}},
+          {"source_id":"synthetic:shared-mentor-b","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"Mentor B quoted the same report.","facts":{"lineage_id":"report-1","speaker_id":"mentor-b","role":"quotation"}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"Two mentors cite one underlying report.","pins":["synthetic:shared-report@v1","synthetic:shared-mentor-a@v1","synthetic:shared-mentor-b@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:shared-report@v1","synthetic:shared-mentor-a@v1","synthetic:shared-mentor-b@v1"],"missing":[]}],
+        "analysis": {"compare":{"speaker_count":2,"independent_source_count":1,"lineage_ids":["report-1"],"representative_source_ids":["synthetic:shared-report"]}}
+      }
+    },
+    {
+      "number": 12, "id": "filing-cutoff-boundary",
+      "input": {
+        "subject_id": "synthetic:cutoff-co", "horizon": "one quarter",
+        "observations": [
+          {"source_id":"synthetic:filing","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"An original synthetic filing disclosed 40 units.","facts":{"kind":"filing","units":40}},
+          {"source_id":"synthetic:filing","source_version":"v2","available_at":"2026-02-03T09:00:00+09:00","text":"A synthetic correction disclosed 24 units at exactly 09:00.","facts":{"kind":"corrected_filing","units":24,"supersedes":"v1"}}
+        ],
+        "editions": [
+          {"label":"before","as_of":"2026-02-03T08:59:59+09:00","thesis":"The original filing was the only available filing.","pins":["synthetic:filing@v1"]},
+          {"label":"after","as_of":"2026-02-03T09:00:00+09:00","thesis":"The correction is now available.","pins":["synthetic:filing@v2"]}
+        ],
+        "analysis_runs": [{"label":"before","as_of":"2026-02-03T08:59:59+09:00"},{"label":"at_correction","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"before","version":1,"resolved":["synthetic:filing@v1"],"missing":[]},{"label":"after","version":2,"resolved":["synthetic:filing@v2"],"missing":[]}],
+        "analysis": {"before":{"available_versions":["v1"],"units":40,"future_versions_used":[]},"at_correction":{"available_versions":["v1","v2"],"selected_version":"v2","units":24,"future_versions_used":[]}}
+      }
+    },
+    {
+      "number": 13, "id": "first-coverage",
+      "input": {
+        "subject_id": "synthetic:new-issuer", "horizon": "one year",
+        "observations": [
+          {"source_id":"synthetic:new-issuer-filing","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"The first synthetic issuer filing describes a test business.","facts":{"kind":"filing","first_coverage":true}}
+        ],
+        "editions": [
+
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00","observed_history":"complete"}]
+      },
+      "expected": {
+        "storage": [],
+        "analysis": {"compare":{"status":"first_research","previous_thesis_id":null,"previous_judgment":null,"change_classification":null}}
+      }
+    },
+    {
+      "number": 14, "id": "same-subject-other-account",
+      "input": {
+        "subject_id": "synthetic:same-subject", "horizon": "one year",
+        "observations": [
+          {"source_id":"synthetic:same-subject-public","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A synthetic public issuer release is visible in the shared research scope.","facts":{"kind":"filing","issuer":"same-subject"}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"This shared thesis uses the public release.","pins":["synthetic:same-subject-public@v1"],"account_context":{"account_id":"synthetic:holder","strategy_ref":{"strategy_id":"synthetic:position-strategy","version":3},"condition_ids":["synthetic:review-position"],"judgments":[{"judgment_id":"synthetic:observed-position","as_of":"2026-02-02T09:00:00+09:00","text":"Synthetic position exists in the holder account."}]}}
+        ],
+        "analysis_runs": [{"label":"requester","as_of":"2026-02-03T09:00:00+09:00","account_id":"synthetic:requester","account_holdings":[]},{"label":"holder","as_of":"2026-02-03T09:00:00+09:00","account_id":"synthetic:holder","account_holdings":[{"subject_id":"synthetic:same-subject","quantity":2}]}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:same-subject-public@v1"],"missing":[],"holder_strategy_version":3,"foreign_account_status":404}],
+        "analysis": {"requester":{"shared_thesis_visible":true,"holding":null,"account_judgments":[],"foreign_account_information_exposed":false},"holder":{"shared_thesis_visible":true,"holding_status":"held","strategy_version":3}}
+      }
+    },
+    {
+      "number": 15, "id": "one-role-timeout",
+      "input": {
+        "subject_id": "synthetic:timeout-co", "horizon": "one month",
+        "observations": [
+          {"source_id":"synthetic:partial-audit","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"The synthetic evidence-audit role returned a verified primary source.","facts":{"role":"audit","status":"completed","verified":true}},
+          {"source_id":"synthetic:partial-role","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"The synthetic counter-review exceeded its 250 ms deadline.","facts":{"role":"counter_review","status":"timed_out","elapsed_ms":250}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"The input audit is available for a partial result.","pins":["synthetic:partial-audit@v1","synthetic:partial-role@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00","deadline_ms":250}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:partial-audit@v1","synthetic:partial-role@v1"],"missing":[]}],
+        "analysis": {"compare":{"status":"partial","completed_roles":["audit"],"timed_out_roles":["counter_review"],"consensus":null}}
+      }
+    },
+    {
+      "number": 16, "id": "market-regime-mismatch",
+      "input": {
+        "subject_id": "synthetic:regime-co", "horizon": "one month",
+        "observations": [
+          {"source_id":"synthetic:regime-mentor-rule","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"A synthetic mentor method requires low volatility and a rising market.","facts":{"regime_required":"low_volatility_uptrend","method_id":"synthetic:breakout-method"}},
+          {"source_id":"synthetic:regime-observation","source_version":"v1","available_at":"2026-02-02T09:00:00+09:00","text":"The observed synthetic regime is high-volatility mean reversion.","facts":{"regime_observed":"high_volatility_mean_reversion"}}
+        ],
+        "editions": [
+          {"label":"baseline","as_of":"2026-02-03T09:00:00+09:00","thesis":"The current regime may invalidate the method's prerequisites.","pins":["synthetic:regime-mentor-rule@v1","synthetic:regime-observation@v1"]}
+        ],
+        "analysis_runs": [{"label":"compare","as_of":"2026-02-03T09:00:00+09:00"}]
+      },
+      "expected": {
+        "storage": [{"label":"baseline","version":1,"resolved":["synthetic:regime-mentor-rule@v1","synthetic:regime-observation@v1"],"missing":[]}],
+        "analysis": {"compare":{"method_applied":false,"reason":"regime_mismatch","regime_required":"low_volatility_uptrend","regime_observed":"high_volatility_mean_reversion"}}
+      }
+    }
+  ]
+}

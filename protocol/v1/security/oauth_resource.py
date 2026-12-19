@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import jwt
@@ -20,11 +20,17 @@ from protocol.v1.runtime.strategy_draft import ID_PATTERN, READ_PERMISSION
 
 READ_SCOPE = "investkitchen.read"
 MARKET_EDITION_READ_PERMISSION = "market_edition.read"
+THESIS_READ_PERMISSION = "research_thesis.read"
+THESIS_WRITE_PERMISSION = "research_thesis.write"
+THESIS_ACCOUNT_WRITE_PERMISSION = "research_thesis.account_write"
+THESIS_WRITE_SCOPE = "investkitchen.research_thesis.write"
 ReadPermission = Literal[
     "system.capabilities.read", "portfolio.read", "knowledge.read",
     "market.read", "decision.context.build", "plan.read", "strategy_draft.read",
-    "market_edition.read",
+    "market_edition.read", "research_thesis.read", "research_thesis.write",
+    "research_thesis.account_write",
 ]
+ResearchID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")]
 
 
 class StrategyDraftAccountScope(BaseModel):
@@ -43,6 +49,8 @@ class ReadGrant(BaseModel):
     portfolio_scope: tuple[str, ...] = ()
     strategy_draft_account_scope: tuple[StrategyDraftAccountScope, ...] = ()
     market_edition_scope_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    research_thesis_scope_id: ResearchID | None = None
+    research_thesis_account_ids: tuple[ResearchID, ...] = ()
 
     @field_validator("portfolio_scope")
     @classmethod
@@ -63,6 +71,17 @@ class ReadGrant(BaseModel):
     def valid_market_edition_scope(self) -> ReadGrant:
         if (self.market_edition_scope_id is not None) != (MARKET_EDITION_READ_PERMISSION in self.permissions):
             raise ValueError("Market edition read permission requires one explicit scope ID")
+        return self
+
+    @model_validator(mode="after")
+    def valid_research_thesis_scope(self) -> ReadGrant:
+        read = THESIS_READ_PERMISSION in self.permissions
+        accounts = self.research_thesis_account_ids
+        if (read != (self.research_thesis_scope_id is not None)
+                or len(set(accounts)) != len(accounts)
+                or (not read and (accounts or THESIS_WRITE_PERMISSION in self.permissions))
+                or (THESIS_ACCOUNT_WRITE_PERMISSION in self.permissions and not accounts)):
+            raise ValueError("Research thesis grants require explicit research and account scopes")
         return self
 
 

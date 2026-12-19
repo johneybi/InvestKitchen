@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import re
+import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
@@ -33,8 +34,12 @@ from starlette.routing import Route
 
 from protocol.v1.runtime.market_edition_reader import MarketEditionReader
 from protocol.v1.runtime.reference_composition import build_reference_gateway
+from protocol.v1.runtime.research_thesis_store import ResearchThesisStore
 from protocol.v1.runtime.strategy_draft import ACTION as SAVE_DRAFT, StrategyDraftService, StrategyDraftStore
-from protocol.v1.security.oauth_resource import JWTTokenVerifier, load_market_edition_intraday_grants, load_oauth_resource
+from protocol.v1.security.oauth_resource import (
+    JWTTokenVerifier, THESIS_ACCOUNT_WRITE_PERMISSION, THESIS_WRITE_PERMISSION, THESIS_WRITE_SCOPE,
+    load_market_edition_intraday_grants, load_oauth_resource,
+)
 from protocol.v1.security.trusted_approval import TrustedApprovalStore
 from protocol.v1.transport.client_schema import client_tool_schema
 from protocol.v1.transport.client_write_format import (
@@ -47,6 +52,7 @@ from protocol.v1.transport.mcp_confirmed_writes import (
     APPLY_TOOLS, DIRECT_WRITE_TOOLS, UPDATE_TOOLS, WRITE_SCOPE, ConfirmedWriteConfig, ConfirmedWriteSurface,
 )
 from protocol.v1.transport.strategy_draft_tools import APPLY_DRAFT, PREVIEW_DRAFT
+from protocol.v1.transport.research_thesis_http import ResearchThesisHTTP
 
 
 MARKET_EDITION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -154,6 +160,7 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
                     strategy_drafts: StrategyDraftStore | None = None,
                     market_edition_database: Path | None = None,
                     market_edition_intraday_grants: frozenset[tuple[str, str]] = frozenset(),
+                    research_theses: ResearchThesisStore | None = None,
                     diagnostics: TransportDiagnostics | None = None, write_input_format: str = "object"):
     if write_input_format not in {"object", "json-string"} or (write_input_format == "json-string" and writes is None):
         raise ValueError("Invalid HTTP write input format")
@@ -162,6 +169,10 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     surface = RemoteReadSurface(gateway, verifier.config, strategy_drafts=strategy_drafts,
                                 market_edition_database=market_edition_database,
                                 market_edition_intraday_grants=market_edition_intraday_grants)
+    thesis_writes = research_theses is not None and any(
+        {THESIS_WRITE_PERMISSION, THESIS_ACCOUNT_WRITE_PERMISSION}.intersection(grant.permissions)
+        for grant in verifier.config.grants
+    )
 
     async def list_tools(ctx, params):
         if params is not None and params.cursor:
@@ -284,7 +295,9 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
         return JSONResponse({
             "resource": verifier.config.resource_url,
             "authorization_servers": [verifier.config.issuer_url],
-            "scopes_supported": list(verifier.config.required_scopes) + ([WRITE_SCOPE] if writes is not None else []),
+            "scopes_supported": (list(verifier.config.required_scopes)
+                                 + ([WRITE_SCOPE] if writes is not None else [])
+                                 + ([THESIS_WRITE_SCOPE] if thesis_writes else [])),
             "bearer_methods_supported": ["header"],
         })
 
@@ -299,6 +312,8 @@ def create_http_app(gateway, verifier: JWTTokenVerifier, *, writes: ConfirmedWri
     ]
     if surface.market_edition_database is not None:
         app.router.routes.append(_market_edition_route(surface, surface.market_edition_database))
+    if research_theses is not None:
+        app.router.routes.extend(ResearchThesisHTTP(research_theses, verifier.config).routes())
     if writes is not None:
         app.router.routes.extend(writes.routes())
     # Authenticated reads and errors must not be cached by an ingress proxy.
@@ -333,6 +348,8 @@ def main() -> int:
     parser.add_argument("--advisory-state-root", type=Path)
     parser.add_argument("--advisory-plan-root", type=Path,
                         help="Shared authoritative Plan directory, independently mountable from other advisory state")
+    parser.add_argument("--research-thesis-database", type=Path,
+                        help="Separate private SQLite database for browser-approved theses and HTTP reads")
     parser.add_argument("--strategy-draft-root", type=Path,
                         help="Private strategy draft directory for grant-scoped HTTP reads and browser-approved saves")
     parser.add_argument("--tunnel-draft-config", type=Path, help="Private operator/account bindings from the stdio tunnel")
@@ -492,6 +509,20 @@ def main() -> int:
                                            audit_root=approval_root / "browser-confirmations",
                                            strategy_draft_factory=draft_writer_factory if strategy_drafts is not None else None,
                                            tunnel_drafts=tunnel_drafts)
+        research_theses = None
+        if args.research_thesis_database is not None:
+            research_theses = ResearchThesisStore(args.research_thesis_database)
+            protected = [Path(__file__).resolve().parents[3], args.runtime_root, args.personal_data_root]
+            protected.extend(path for name, path in vars(args).items()
+                             if isinstance(path, Path) and name != "research_thesis_database")
+            database = research_theses.database
+            if any(database.is_relative_to(path) or path.is_relative_to(database)
+                   for path in map(Path.resolve, protected)):
+                raise ValueError("Research theses require a separate private database")
+            if args.check_config:
+                research_theses.check()
+            else:
+                research_theses.initialize()
         diagnostics = None
         if args.transport_diagnostics_root is not None:
             protected = [args.runtime_root, args.personal_data_root, args.manifest,
@@ -502,15 +533,15 @@ def main() -> int:
                 args.historical_transaction_root, args.portfolio_checkpoint_root,
                 args.write_config, args.approval_store_root, args.strategy_draft_root,
                 args.tunnel_draft_config, args.tunnel_draft_review_root, args.token_introspection_config,
-                market_edition_database, args.market_edition_intraday_grants,
+                market_edition_database, args.market_edition_intraday_grants, args.research_thesis_database,
             ) if path is not None)
             diagnostics = private_transport_diagnostics(args.transport_diagnostics_root, protected,
                 set(READ_TOOLS) | UPDATE_TOOLS | APPLY_TOOLS.keys() | {WRITE_CONTRACT_TOOL})
         app = create_http_app(gateway, verifier, writes=writes, strategy_drafts=strategy_drafts,
                               market_edition_database=market_edition_database,
-                              market_edition_intraday_grants=intraday_grants, diagnostics=diagnostics,
-                              write_input_format=args.write_input_format)
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+                              market_edition_intraday_grants=intraday_grants, research_theses=research_theses,
+                              diagnostics=diagnostics, write_input_format=args.write_input_format)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error):
         sys.stderr.write("InvestKitchen HTTP MCP configuration error\n")
         return 2
     if args.check_config:
