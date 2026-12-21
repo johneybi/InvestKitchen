@@ -38,7 +38,7 @@
 
 | 책임 | 기존 자산 | 제안하는 변경 위치 |
 |---|---|---|
-| 화면과 브라우저 통신 | Analyst에 웹·클라이언트와 기존 Desktop 코드가 있다. `apps/web-preview`는 예시와 로컬 메모를 사용한다. | InvestKitchen의 `apps/web`과 `packages/investkitchen-client`를 먼저 연결한다. Tauri 명령은 `apps/desktop`에서만 호출한다. |
+| 화면과 브라우저 통신 | 기존 Analyst의 웹·클라이언트와 Desktop은 전환 원본이었다. 제품의 현재 웹·공통 클라이언트는 M1, 네이티브 공통 화면은 M3에서 로컬 검증했다. | `apps/web`과 `packages/investkitchen-client`, `apps/desktop`을 제품에서 관리한다. Tauri 명령은 `apps/desktop`에서만 호출한다. |
 | 인증과 데이터 | InvestKitchen의 [로컬 앱 조립부](../protocol/v1/transport/mcp_http.py)와 [세션 경계](../protocol/v1/transport/local_session_http.py)가 허용 경로와 주체를 결정한다. | `protocol/v1/transport`의 로컬 앱에 웹 빌드와 명시한 경로를 연결한다. `runtime`의 기존 저장소·공급자별 검증을 재사용한다. |
 | 구독과 모델 실행 | Analyst의 `apps/desktop/src-tauri/src/chatgpt`는 Windows 로컬 연결과 평가 명령을 제공한다. | 웹 2단계에서 실행기 코드를 분리하고 사용자 세션에 연결한다. 브라우저에는 허용한 상태와 응답만 전달한다. |
 | 개발 기록 | [T01~T35](investment-workflow-tracker.ko.md)는 서버·데스크톱·운영 근거를 보관한다. | WEB 작업에 브라우저·Desktop·Cloud 근거를 구분해 기록한다. 두 저장소가 바뀌면 양쪽 커밋과 함께 검증한 조합을 남긴다. |

@@ -10,7 +10,7 @@
 
 **개발할 때 볼 문서**　[기능 상세 명세](web-feature-spec.md) · [기술 선택과 기존 자산](architecture.md#edition-decision) · [기술 구현 계획](web-implementation-plan.md) · [개발 추적표](web-development-tracker.md)
 
-**현재 어디까지 되는가**　클릭형 웹 시안 (당시 합성 시안)은 개발 PC에서 시안 서버가 켜져 있을 때 볼 수 있다. 시장·계좌와 대화 응답은 예시다. 기존 데스크톱 코드는 별도 로컬 서비스와 연결된다. 아래 두 운영 방식의 독립 실행·이전·복원은 아직 인수하지 않았다. Windows 제품 웹은 [합성 시장판 조회와 대화 문맥 복원](web-development-tracker.md#windows-web-m1-m3)까지 확인했다. 아래 업무별 분석법·플러그인은 설계 단계다. 서버·데스크톱의 기존 구현, 시험, 배포와 실제 사용 근거는 [통합 개발 추적표](investment-workflow-tracker.ko.md)에서 각각 관리한다.
+**현재 어디까지 되는가**　[독립 UXDD 시안](../design/uxdd/README.md)은 합성 화면으로 확인한다. Windows 제품 웹과 [네이티브 Desktop](../apps/desktop/README.md)은 같은 화면과 로컬 서비스를 사용하는 독립 합성 첫 사용을 검증했다. 아래 두 운영 방식의 독립 실행·이전·복원은 아직 인수하지 않았다. Windows 제품 웹은 [합성 시장판 조회와 대화 문맥 복원](web-development-tracker.md#windows-web-m1-m3)까지 확인했다. 아래 업무별 분석법·플러그인은 설계 단계다. 서버·데스크톱의 기존 구현, 시험, 배포와 실제 사용 근거는 [통합 개발 추적표](investment-workflow-tracker.ko.md)에서 각각 관리한다.
 
 <a id="personalization"></a>
 

@@ -47,7 +47,7 @@ $WebProfile = Join-Path $env:LOCALAPPDATA 'InvestKitchen-Web-Comparison-Sample'
 ## 자동 검증
 
 - Windows Python 네이티브 Uvicorn과 격리된 Edge 헤드리스에서 합성 장전 개정·이전 거래일·장중·고정 기준판·미발행·조회 지연, 후보 근거와 출처, 상담 문맥 및 브라우저 복귀를 시험한다. 빈 프로필, 충돌 포트, 프로필 중복 실행, 서버 단절·재연결, 로그인 실패·갱신·로그아웃·다른 읽기 범위를 포함한다.
-- `npm.cmd run check`, `npm.cmd test`, `npm.cmd run build`는 `apps/web`에서 실행한다. 데스크톱 이관(M3) 이후 `apps/desktop`에서 타입 검사·빌드와 `node --test tests/local-investkitchen-client.test.mjs`를 실행한다.
+- `npm.cmd run check`, `npm.cmd test`, `npm.cmd run build`는 `apps/web`에서 실행한다. [Desktop 안내서](../apps/desktop/README.md)의 타입 검사·빌드·네이티브 검증도 같은 checkout에서 실행한다.
 - [Python 계약 시험](../protocol/v1/tests/test_local_web.py)과 [브라우저 시험](../protocol/v1/tests/local_web_headless.mjs)을 재실행할 수 있다. 브라우저 시험에는 Playwright Core의 `index.mjs` 경로와 설치된 Microsoft Edge가 필요하다.
 
 ```powershell
