@@ -12,9 +12,9 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / "dist" / "ik.json"
 TRACKER = "docs/web-development-tracker.md"
-WEB = "A:apps/web/"
-SHARED = "A:packages/investkitchen-client/"
-DESKTOP = "A:apps/desktop/"
+WEB = "K:apps/web/"
+SHARED = "K:packages/investkitchen-client/"
+DESKTOP = "K:apps/desktop/"
 V1 = "K:protocol/v1/"
 SAMPLE = V1 + "deployment/local_web_sample.py"
 API = V1 + "tests/test_local_web.py"
@@ -47,13 +47,22 @@ def questions(s):
 
 
 def task_docs_root():
-    return Path(os.getenv("IK_TASK_DOCS_ROOT", str(ROOT))).resolve()
+    return ROOT
 
 
 def catalog(root):
-    require((root / TRACKER).is_file(), "작업 문서가 필요합니다. IK_TASK_DOCS_ROOT에 승인된 로컬 문서 저장소 루트를 지정하세요.")
+    require((root / TRACKER).is_file(), "제품 작업 추적표를 확인하세요.")
     tasks = {}
     for line in (root / TRACKER).read_text(encoding="utf-8").splitlines():
+        if line.startswith("| MONO-M"):
+            cols = [c.strip() for c in line.strip("|").split("|")]
+            match = re.fullmatch(r"(MONO-M[0-6]) (.+)", cols[0])
+            require(match and len(cols) == 5 and match[1] not in tasks, "모노레포 추적표 확인")
+            deps = [] if cols[1] == "—" else ["MONO-" + cols[1]]
+            tasks[match[1]] = dict(title=match[2], owner="제품", status=cols[2],
+                                  plan=["product-monorepo"], refs="제품 모노레포 전환",
+                                  evidence=plain(cols[4]), deps=deps, goal=cols[3])
+            continue
         if not line.startswith('| <a id="web-'):
             continue
         cols = [c.strip() for c in line.strip("|").split("|")]
@@ -73,7 +82,7 @@ def catalog(root):
 
 def context(key, tasks, root):
     t = tasks[key]
-    deps = " ".join(f"{d[4:]}={tasks[d]['status']}" for d in t["deps"])
+    deps = " ".join(f"{d}={tasks[d]['status']}" for d in t["deps"])
     lines = [f"{key} {t['title']} | {t['owner']} · {t['status']}",
              "직접 선행 " + (deps or "없음"), "판정 " + t["goal"],
              "근거 " + t["refs"] + " · web-implementation-plan.md#" + " #".join(t["plan"])]
@@ -170,19 +179,27 @@ def changes(roots, base, now, allowed):
 
 def plan(roots, key, paths):
     """Fixed commands only. Never execute text from the tracker or a handoff."""
-    k, a = roots["K"], roots["A"]
+    k = roots["K"]
     npm = "npm.cmd" if os.name == "nt" else "npm"
-    web, desktop = a / "apps/web", a / "apps/desktop"
-    py = str(k / "dist/windows-web-venv/Scripts/python.exe")
+    web, desktop = k / "apps/web", k / "apps/desktop"
+    py = sys.executable
     src = [p for p in paths if not p.startswith("K:docs/")]
     unknown = [p for p in src if p not in (API, SAMPLE, EDGE, READER)
-               and not p.startswith((WEB, SHARED, DESKTOP + "src/", DESKTOP + "tests/"))]
+               and not p.startswith((WEB, SHARED, DESKTOP, V1))]
     require(not unknown, "자동 시험 미매핑: " + brief(" ".join(unknown)))
     full = not src and key in MARKET
-    api = full or any(p in (API, SAMPLE, READER) for p in src)
-    shared = full or any(p.startswith(SHARED) for p in src)
+    contract = any(p.startswith((V1 + "schemas/", V1 + "fixtures/", V1 + "transport/")) for p in src)
+    api = full or any(p.startswith(V1) and p != EDGE for p in src)
+    shared = full or contract or any(p.startswith(SHARED) for p in src)
     if api:
-        yield "api", k, [py, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", API[2:]]
+        if contract:
+            tests = [API[2:], "protocol/v1/tests/test_client_schema.py",
+                     "protocol/v1/tests/test_write_contract.py", "protocol/v1/tests/test_remote_gateway_contract.py"]
+        elif all(p in (API, SAMPLE, READER, EDGE) or not p.startswith(V1) for p in src):
+            tests = [API[2:]]
+        else:
+            tests = ["protocol/v1/tests"]
+        yield "api", k, [py, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests]
     ui = shared or api or EDGE in src or any(p.startswith(WEB) for p in src)
     for name, cwd, needed in (("web", web, ui), ("desktop", desktop, shared or any(
             p.startswith(DESKTOP) for p in src))):
@@ -192,8 +209,9 @@ def plan(roots, key, paths):
             for action in ("check", "build"):
                 yield name + "-" + action, cwd, [npm, "run", action]
     if ui:
-        yield "edge", k, ["node", EDGE[2:], py, str(web / "dist"),
-                         str(k / "dist/windows-web-browser/node_modules/playwright-core/index.mjs")]
+        browser = str(k / "dist/windows-web-browser/node_modules/playwright-core/index.mjs")
+        yield "edge", k, ["node", EDGE[2:], py, str(web / "dist"), browser]
+        yield "stage1", k, ["node", "protocol/v1/tests/web_stage1_headless.mjs", py, str(web / "dist"), browser]
 
 
 def summary(code, output):
@@ -227,7 +245,7 @@ def verify(jobs, state, signature):
                                stdin=subprocess.DEVNULL, timeout=240, encoding="utf-8",
                                errors="replace", env={**os.environ, "PYTHONUTF8": "1", "NO_COLOR": "1"})
             result = summary(p.returncode, p.stdout)
-            if result == "PASS" and label in {"edge", "api", "web", "desktop"}:
+            if result == "PASS" and label in {"edge", "stage1", "api", "web", "desktop"}:
                 result = "INCOMPLETE 시험 결과 건수 확인 필요"
         except (OSError, subprocess.TimeoutExpired) as e:
             result = "BLOCK " + brief(str(e))
@@ -280,12 +298,12 @@ def main(argv=None):
     group = c.add_mutually_exclusive_group()
     group.add_argument("--start", action="store_true")
     group.add_argument("--restart", action="store_true", help="현재 기준과 시험 기록 교체")
-    c.add_argument("--allow", action="append", default=[], metavar="K:file|A:dir/")
+    c.add_argument("--allow", action="append", default=[], metavar="K:file|K:dir/")
     subs.add_parser("check", help="시작 시점 이후 범위·기존 수정 충돌 검사")
     subs.add_parser("verify", help="선택된 로컬 시험 실행").add_argument("--plan", action="store_true")
     subs.add_parser("handoff", help="인계 초안").add_argument("--next", type=str.upper)
     args = parser.parse_args(argv)
-    roots = {"K": ROOT, "A": Path(os.getenv("IK_ANALYST", str(ROOT.parent / "invest-analyst"))).resolve()}
+    roots = {"K": ROOT}
     docs = task_docs_root()
     tasks = catalog(docs)
     if args.action == "context":
@@ -297,7 +315,7 @@ def main(argv=None):
             return 0
         require(args.restart or not STATE.exists(), "기준 있음 · 이어서 check 또는 명시적 --restart")
         for path in args.allow:
-            require(re.fullmatch(r"[KA]:[\w./-]+", path) and ".." not in path and path[2] != "/",
+            require(re.fullmatch(r"K:[\w./-]+", path) and ".." not in path and path[2] != "/",
                     "상대 경로만 허용: " + path)
         base = {tag: snapshot(r) for tag, r in roots.items()}
         allowed = scope(key) + args.allow
@@ -309,6 +327,7 @@ def main(argv=None):
     require(STATE.exists(), "먼저 context WEB-xx-yy --start")
     state = json.loads(STATE.read_text(encoding="utf-8"))
     key = state["task"]
+    require(set(state["base"]) == set(roots), "기존 두 저장소 기준은 --restart로 새 제품 기준을 저장하세요.")
     require(key in tasks, "기준 작업이 추적표에 없음")
     now = {tag: snapshot(r) for tag, r in roots.items()}
     paths, issues = changes(roots, state["base"], now, state["allowed"])

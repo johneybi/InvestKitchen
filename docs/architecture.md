@@ -1,24 +1,83 @@
 # InvestKitchen architecture
 
-이 문서는 InvestKitchen의 **제품 책임 경계와 target architecture**를 설명한다.
+이 문서는 InvestKitchen의 제품 책임과 실행 환경을 정의한다. 새 제품에는 아래 결정을 적용한다. 2절의 Synology 구성과 기존 원격 연동은 운영 중인 경로와 확장 설계를 설명한다.
+
+<a id="edition-decision"></a>
+
+## 아키텍처 결정 · PC 독립 실행과 선택형 웹 배포
+
+**2026-12-13 · 제품 방향 확정 / 기술 선택은 구현 기준 / 새 경로 시험·인수 전**
+
+[제품 요구사항](product-plan.md#editions) · [개발 작업](web-development-tracker.md#edition-results) · [구현 순서](web-implementation-plan.md#runtime-plan)
+
+한 사람이 같은 PC에서 다음 날에도 가설과 근거를 다시 여는 것이 첫 목표다. 기존 NAS의 가동 여부, 클라우드 계정, 조사 자동화의 성공 여부가 이 작업을 막으면 안 된다. PC용과 사이트용은 각각 자기 사용자의 자료에 대해 승인·저장·복구 책임을 진다. 하나의 배포본에서 다른 배포본으로 자동 쓰기 경로를 두지 않는다.
+
+### 기술 선택과 책임
+
+| 위치 | 채택할 기술 | 책임과 선택 이유 |
+|---|---|---|
+| 공통 화면 | Svelte 5 · TypeScript · Vite로 빌드하는 SPA | 브라우저와 Tauri가 같은 화면·상태 전환을 쓴다. 기존 Svelte 컴포넌트를 유지한다. 공통 스타일은 Tailwind CSS, 키보드·초점 관리가 필요한 대화상자와 메뉴에는 Bits UI를 사용한다. 초기 화면 검증에 디자인 개편은 필요 없다. |
+| 공통 규칙 | TypeScript 순수 함수 · 버전이 있는 JSON Schema · 합성 사례 | 판본 차이, 표시 단위, 참조 식별자, 요청과 오류 계약을 공유한다. 승인 가능 여부와 저장 결과를 화면이 결정할 수 없다. Python과 TypeScript 구현은 같은 입력과 기대 결과로 대조한다. |
+| Desktop Edition | Tauri 2 · Rust + Python 3.11 이상 로컬 서비스 | Rust가 OS 자격증명·파일 선택·프로세스 수명을 맡는다. Python은 기존 분석과 조회·승인·저장을 유지한다. Starlette·Uvicorn으로 로컬 API를 제공하고 Pydantic v2와 JSON Schema 검증을 재사용한다. 로컬 서비스를 최종 설치판에 동봉한다. |
+| PC 저장 | SQLite + 원문 파일 + 기존 저널·체크포인트 | 연구 판본·시장판의 제약과 계좌 대사·승인 계보를 유지한다. 기존 개인 자료를 한 DB로 강제 변환하지 않는다. |
+| Cloud Edition | ChatGPT Sites · Workers용 TypeScript와 Hono · D1 · R2 | 공통 화면과 같은 출처에 API를 둔다. D1에 구조화 기록, R2에 허용된 첨부를 보관한다. 서버에 필요한 규칙만 이식한다. Codex Cloud는 승인된 비동기 조사 실행 후보로 한정한다. |
+| 검증 | pytest · Vitest · Playwright · cargo test | 저장·권한은 각 구현에서 시험한다. 공통 화면은 헤드리스 브라우저에서 검증하고 Windows 네이티브 동작과 실제 Sites 배포는 별도로 확인한다. |
+
+이 표에서 새로 채택한 도구의 설치와 통합 검증은 구현 작업에 포함한다. 실제 의존성과 버전은 각 소유 저장소의 잠금 파일로 관리한다. 초기에는 Python의 기존 SQL과 D1의 매개변수 쿼리를 쓴다. Drizzle 등 공통 ORM은 보류한다. 예를 들어 [로컬 가설 저장](../protocol/v1/runtime/research_thesis_store.py)은 쓰기 잠금을 먼저 잡지만 [D1](https://developers.cloudflare.com/d1/sql-api/sql-statements/)은 직접 트랜잭션 제어문을 받지 않는다. 승인 경합·실패 시 원자성을 각각 입증해야 한다.
+
+[공통 화면 빌드](https://v2.tauri.app/start/frontend/) · [실행 파일 동봉](https://v2.tauri.app/develop/sidecar/) · [Tailwind와 Vite](https://tailwindcss.com/docs/installation/using-vite) · [Bits UI](https://bits-ui.com/docs/introduction) · [Hono와 Workers](https://hono.dev/docs/getting-started/cloudflare-workers) · [Sites 저장과 로그인](https://learn.chatgpt.com/docs/sites/data-and-connections)
 
 <a id="product-monorepo"></a>
+<a id="repository-ownership"></a>
 
-## 제품 모노레포 전환 결정 · 2026-12-21
+### 제품 모노레포와 외부 도구의 책임
 
-웹과 데스크톱에서 같은 기능을 변경할 때 화면·API·계약·회귀 시험을 같은 제품 커밋으로 검토할 수 있도록 한다. 아래는 승인된 목표 구조다. 각 단계의 실제 이전과 검증은 해당 변경에서 기록한다.
+2026-12-21 승인한 [C안](product-plan.md#product-repository)의 목표 구조다. 화면·API·계약이 함께 바뀌면 같은 제품 커밋에서 대조한다. [전환 순서](web-implementation-plan.md#product-monorepo)와 [실제 진행 상태](web-development-tracker.md#mono-tracker)를 구분한다.
 
-| 소유 범위 | 경계 |
-|---|---|
-| `protocol/v1` | Python 로컬 서비스, HTTP API, 스키마, 합성 예제와 시험을 기존 경로에서 유지한다. 권한과 승인 검사는 서버가 담당한다. |
-| `apps/web`, `packages/investkitchen-client` | 공통 화면, 전송 인터페이스, 타입과 응답 검증을 함께 관리한다. 브라우저와 네이티브 실행부가 각각 전송기를 주입한다. |
-| `apps/desktop` | Tauri와 Rust가 창, OS 연동과 서비스 수명 주기를 맡는다. 공통 화면은 웹과 공유한다. |
-| `design/uxdd` | 합성 자료로 검토하는 설계 시안이다. 제품 빌드·설치 파일·배포 이미지에서 제외한다. |
-| 문서·개발 도구·CI | 공개 가능한 기획과 추적표, 로컬 시험 도구를 제품과 함께 관리한다. NAS 배포 절차와 승인은 독립적으로 유지한다. |
+| 주체 | 소유 범위 | 경계 |
+|---|---|---|
+| InvestKitchen | `protocol/v1`의 Python 서비스·HTTP API·스키마·합성 시험, `apps/web`, `packages/investkitchen-client`, `apps/desktop` | 기존 프로토콜 경로와 식별자를 유지한다. 웹과 데스크톱은 화면을 공유하고 Tauri·Rust가 OS 연동과 서비스 수명 주기를 맡는다. |
+| InvestKitchen 개발 환경 | 공개 가능한 기획·추적표, 하네스, CI, 선택적 배포 도구, `design/uxdd` | UXDD는 합성 시안으로 격리한다. 제품 빌드·패키지·운영 이미지에서 제외한다. NAS 배포 절차와 승인은 따로 유지한다. |
+| Invest Analyst | 개인 분석법·연구·실험, 자료 수집·발행, 개인 확장과 결과물 | 버전 있는 계약과 합성 자료로 상호 검증한다. 제품이 이 저장소나 개인 스크립트를 직접 불러오지 않는다. |
+| 독립 연동 | homelab-runtime, trading-runtime, Whisper, Quilt | 운영·주문·전사·디자인 도구의 소유권을 유지한다. 필수 서브모듈이나 기본 실행 의존성으로 추가하지 않는다. |
 
-개인 연구·수집·발행 도구, 사용자 파일, 운영 인프라, 트레이딩 런타임, 전사와 디자인 도구는 각각 독립적으로 관리한다. 제품은 버전이 있는 데이터 규격과 합성 사례로 호환성을 검증한다. 다른 저장소의 체크아웃, 비공개 스크립트, 로컬 절대 경로를 필수 의존성으로 추가하지 않는다.
+<a id="asset-map"></a>
 
-**전환 순서**　M0 파일별 소유권과 공개 가능 범위 확인 → M1 웹과 클라이언트의 단독 빌드·첫 사용 검증 → M2 공개 문서·추적표·검증 도구·CI 통합 → M3 Windows 데스크톱 독립 기동 → M4 설계 시안 격리 → M5 외부 연구 도구와 계약 검증 → M6 동등성·복구 확인 후 정리. 각 단계에서 이전 버전으로 돌아갈 방법과 검증한 커밋을 남긴다. 제품 인수, 병합, 배포는 별도 판정한다.
+### 기존 구현을 어떻게 옮기는가
+
+아래는 InvestKitchen `c2b1a8e`와 `invest-analyst` `76a0521`의 과거 코드 대조 기록이다. 실제 이전 대상과 원본 커밋은 [M0](web-implementation-plan.md#product-monorepo)에서 다시 확인한다. 기존 운영 식별자·데이터는 변경하지 않는다.
+
+| 자산 | 처리 | 유지할 동작과 전환 기준 |
+|---|---|---|
+| `apps/desktop/src`의 화면, `apiClient.ts`, 타입 검사기 | 공통화 | 화면명은 Invest Kitchen으로 통일하고 패키지 식별자는 유지한다. `ApiTransport`를 주입하고 `transport.ts`의 Tauri 호출을 데스크톱에 남긴다. |
+| `apps/web-preview`와 최초 설정 화면 | 참고 후 제품 경로에서 제외 | 메뉴와 이동 사례만 옮긴다. 예시 메모·가짜 승인·시안 서버는 제품 빌드에 넣지 않는다. 기존 설정·복구 도구는 호환용으로 남긴다. |
+| [로컬 서비스](../protocol/v1/deployment/local_research.py), [HTTP 조립부](../protocol/v1/transport/mcp_http.py) | 분리·이식 | 세션과 권한 검사는 보존한다. 원격 MCP·JWT 의존성을 격리하고 Linux 전용 잠금·프로세스 제어는 Windows 구현으로 교체한다. |
+| [시장판](../protocol/v1/runtime/market_edition_store.py), [가설](../protocol/v1/runtime/research_thesis_store.py), [지식](../protocol/v1/runtime/native_knowledge_store.py), [조사](../protocol/v1/runtime/research_dispatch.py) | PC 재사용 · Cloud 선별 이식 | 원판·정정·근거·비교·중복 방지 규칙을 합성 사례로 대조한다. 서버의 검증을 생략하는 클라이언트 전용 저장은 제외한다. |
+| [수동 계좌](../protocol/v1/runtime/portfolio_update_service.py), 개인 PRE, 비공개 대화 | Desktop 유지 | 최초 계좌부터 관측과 체결을 구분한다. 개인 원장과 파생 요약은 Cloud 첫 범위 및 이전 파일에서 제외한다. |
+| `apps/desktop/src-tauri/src/chatgpt`와 분석 스크립트 | 선택 실행기로 감싸기 | Windows 연결과 제한된 평가 명령을 재사용한다. 공개 시장 조사와 계좌 적용의 입력을 분리하고 사용자가 고른 공급자만 실행한다. |
+| NAS 수신기·Whisper·Trading Runtime | 기존 소유 서비스 유지 | 허용된 판·발췌·확인된 이력만 각 연결부에서 검증한다. 거래 정책·주문·원장 쓰기와 서비스 기동은 제품 권한에서 제외한다. |
+
+**변경 비용과 복구**　두 서버 구현의 차이는 계약 시험으로 관리한다. 검증에서 다른 결과가 나오면 그 기능의 Cloud 쓰기를 닫고 기존 PC 동작을 유지한다. 플랫폼을 교체할 때는 [자료 이전과 복구](web-implementation-plan.md#data-portability)를 거친다. 범용 플러그인 로더, 전체 Python 재작성, 양방향 동기화는 이번 범위에 없다. 운영 장비·토큰·주문 권한을 변경하는 결정도 포함하지 않는다.
+
+<a id="personalization-decision"></a>
+
+### 분석법과 플러그인의 책임 경계
+
+**2026-12-15 · 설계안**　[제품 기본값](product-plan.md#personalization)과 [플러그인 계약](personalization.md#extensions)을 분리한다. 개인화 없이도 다섯 메뉴를 사용할 수 있어야 한다.
+
+| 소유 위치 | 책임 | 허용하지 않는 동작 |
+|---|---|---|
+| InvestKitchen 코어 | 버전이 있는 기본 절차·계산, 입력 감사, 적용 범위 결정, 승인·기록·조회 | 플러그인의 원장 직접 수정, 기존 분석 소급 변경 |
+| PC 사용자 프로필 | 개인 방법의 초안·검증·적용 이력, 업무별 지정값, 연결별 허용 범위 | 제품에 개인 자료 동봉, 타인·Cloud로 권한 승계 |
+| 공통 화면과 클라이언트 | 현재 업무·사용한 판·제외 이유·재설정·연결 중지. 공통 전송 계층을 사용 | 화면에서 승인 판정, 비밀 보관, 외부 공급자 직접 호출 |
+| 공식 확장 | 제품이 지원하는 버전의 제공자별 읽기 작업을 표준 출처 참조로 반환 | 임의 스크립트 실행, 비공개 입력 추가, 조사·발송·주문 시작 |
+| 개인 확장 | 사용자가 관리하는 외부 프로그램이 [공개 규격의 자료](personalization.md#personal-extensions)를 생성 | 앱이 프로그램을 실행하거나 개인 수집기의 인증정보를 대신 보관하는 동작, 내부 저장소·세션·주문 접근 경로 제공 |
+
+**인증과 공급**　공용 공급자 키를 설치 파일·웹 번들·예시에 포함하지 않는다. 공식 연결의 본인 키는 Desktop의 전용 등록 창에서 OS 자격증명 저장소로 전달하고 PC 서비스가 허용된 요청에만 사용한다. 설정에는 프로필에 묶인 참조만 둔다. 화면·공통 클라이언트의 조회 응답, 로그·내보내기·백업·Cloud에는 키를 전달하지 않는다. 개인 수집기의 키는 앱 밖에서 관리한다.
+
+**신뢰 경계**　실행 코드는 제품과 함께 검토한 구현으로 한정한다. 사용자가 선택한 파일이나 [자동 갱신에 지정한 파일](web-implementation-plan.md#observation-refresh)을 Desktop이 읽고 PC 서비스가 종류·버전·출처와 사용 범위를 검사한다. 화면은 공통 클라이언트를 통해 허용된 값만 받는다. 개인 확장의 시장·기사 입력은 현재 관측으로 분리하고 서명 시장판 접수와 저장 권한을 부여하지 않는다. 분석법은 초안, 잔고는 [검토 대기](web-implementation-plan.md#personal-import)로 보낸다. 프로그램 이름·자체 검사 결과는 신뢰 근거가 아니다. 임의 코드나 파일 경로를 받는 API를 두지 않는다.
+
+**지원 범위**　공개하는 대상은 데이터 형식·지원 버전·오류 의미·호환성 시험이다. 개인 수집기의 실행 환경과 공급원별 인증·API 변경은 개인 프로그램 쪽에서 관리한다. 앱은 데이터 유효성, 승인, 격리와 복구를 맡는다. 같은 OS 사용자로 실행한 프로그램의 접근을 통제하는 샌드박스까지 제공한다고 가정하지 않는다. 기존 NAS·Whisper·중계·거래 시스템은 자기 기능을 계속 소유한다. [제3자 코드 실행](#extension-model)과 상시 네트워크 수신은 이번 설계에 포함하지 않는다.
 
 ## 1. 가장 중요한 경계
 

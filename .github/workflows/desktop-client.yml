@@ -1,0 +1,55 @@
+name: desktop-client
+
+on:
+  push:
+    paths:
+      - 'apps/desktop/**'
+      - 'packages/investkitchen-client/**'
+      - 'protocol/v1/schemas/**'
+      - 'protocol/v1/fixtures/**'
+      - 'protocol/v1/transport/**'
+      - '.github/workflows/desktop-client.yml'
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'packages/investkitchen-client/**'
+      - 'protocol/v1/schemas/**'
+      - 'protocol/v1/fixtures/**'
+      - 'protocol/v1/transport/**'
+      - '.github/workflows/desktop-client.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: desktop
+        shell: pwsh
+        run: |
+          if (Test-Path apps/desktop/package.json) {
+            'present=true' >> $env:GITHUB_OUTPUT
+          } else {
+            'Desktop migration pending (MONO-M3)' >> $env:GITHUB_STEP_SUMMARY
+            'present=false' >> $env:GITHUB_OUTPUT
+          }
+      - if: steps.desktop.outputs.present == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - if: steps.desktop.outputs.present == 'true'
+        working-directory: apps/desktop
+        run: npm ci
+      - if: steps.desktop.outputs.present == 'true'
+        working-directory: apps/desktop
+        run: npm run check
+      - if: steps.desktop.outputs.present == 'true'
+        working-directory: apps/desktop
+        run: node --test tests/local-investkitchen-client.test.mjs
+      - if: steps.desktop.outputs.present == 'true'
+        working-directory: apps/desktop
+        run: npm run build

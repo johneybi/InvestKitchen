@@ -3,18 +3,18 @@
 Windows PowerShell에서 Python 3.11과 Node.js 22를 사용한다. 새 프로필은 현재 사용자 전용 디렉터리에 만든다. 아래 예시는 검증된 저장 계약으로 합성 장전판 개정 1~3, 장중판 및 이전 거래일 판을 격리된 SQLite에 준비한다. 빈 프로필 시험에는 새 디렉터리 이름을 지정하고 `--sample`을 생략한다.
 
 ```powershell
-Set-Location C:\path\to\invest-analyst\apps\web
+Push-Location apps/web
 npm.cmd ci
 npm.cmd run build
 
-Set-Location C:\path\to\InvestKitchen
+Pop-Location
 py -3.11 -m venv dist\windows-web-venv
 $WebPython = '.\dist\windows-web-venv\Scripts\python.exe'
 & $WebPython -m pip install -r protocol/v1/deployment/requirements-local-web.txt
 
 $WebProfile = Join-Path $env:LOCALAPPDATA 'InvestKitchen-Web-Comparison-Sample'
 & $WebPython -m protocol.v1.deployment.local_web init --profile $WebProfile --sample
-& $WebPython -m protocol.v1.deployment.local_web serve --profile $WebProfile --web-dist C:\path\to\invest-analyst\apps\web\dist
+& $WebPython -m protocol.v1.deployment.local_web serve --profile $WebProfile --web-dist apps/web/dist
 ```
 
 `init`에서 로컬 사용자 `local`의 16자 이상 암호를 두 번 입력한다. 프로필은 한 번 준비하고 이후에는 같은 프로필로 `serve`를 실행한다. 서버 콘솔에서 `Ctrl+C`로 종료한다. 포트가 사용 중이면 `serve`에 `--port 8766`을 붙이고 접속 주소의 포트도 바꾼다.
@@ -47,34 +47,34 @@ $WebProfile = Join-Path $env:LOCALAPPDATA 'InvestKitchen-Web-Comparison-Sample'
 ## 자동 검증
 
 - Windows Python 네이티브 Uvicorn과 격리된 Edge 헤드리스에서 합성 장전 개정·이전 거래일·장중·고정 기준판·미발행·조회 지연, 후보 근거와 출처, 상담 문맥 및 브라우저 복귀를 시험한다. 빈 프로필, 충돌 포트, 프로필 중복 실행, 서버 단절·재연결, 로그인 실패·갱신·로그아웃·다른 읽기 범위를 포함한다.
-- `npm.cmd run check`, `npm.cmd test`, `npm.cmd run build`는 `apps/web`에서 실행한다. 데스크톱은 `apps/desktop`에서 타입 검사·빌드와 `node --test tests/local-investkitchen-client.test.mjs`를 실행한다.
+- `npm.cmd run check`, `npm.cmd test`, `npm.cmd run build`는 `apps/web`에서 실행한다. 데스크톱 이관(M3) 이후 `apps/desktop`에서 타입 검사·빌드와 `node --test tests/local-investkitchen-client.test.mjs`를 실행한다.
 - [Python 계약 시험](../protocol/v1/tests/test_local_web.py)과 [브라우저 시험](../protocol/v1/tests/local_web_headless.mjs)을 재실행할 수 있다. 브라우저 시험에는 Playwright Core의 `index.mjs` 경로와 설치된 Microsoft Edge가 필요하다.
 
 ```powershell
 & $WebPython -m pip install pytest httpx2
 & $WebPython -m pytest -q protocol/v1/tests/test_local_web.py
 
-npm.cmd install --prefix dist/windows-web-browser --no-save playwright-core
+npm.cmd install --prefix dist/windows-web-browser --no-save playwright-core@1.66.0
 $PlaywrightEntry = '.\dist\windows-web-browser\node_modules\playwright-core\index.mjs'
-node protocol/v1/tests/local_web_headless.mjs $WebPython C:\path\to\invest-analyst\apps\web\dist $PlaywrightEntry
-node protocol/v1/tests/web_stage1_headless.mjs $WebPython C:\path\to\invest-analyst\apps\web\dist $PlaywrightEntry
+node protocol/v1/tests/local_web_headless.mjs $WebPython apps/web/dist $PlaywrightEntry
+node protocol/v1/tests/web_stage1_headless.mjs $WebPython apps/web/dist $PlaywrightEntry
 ```
 
 웹 1 시험은 임시 프로필에서 합성 서명, 관심 목록, 수동 잔고, 직접 입력 원문과 가설 판본을 사용하고 외부 연결을 차단한다. 실제 자료 연결과 3~5일 사용자 인수는 별도다.
 
 ## 개발 하네스
 
-InvestKitchen 루트에서 [ik](../tools/ik.py)를 실행한다. Windows에서는 `python tools/ik.py`를 `.\ik`로 줄여 쓸 수 있다. K는 이 저장소, A는 별도 Analyst 체크아웃이다. `$env:IK_ANALYST`에 해당 경로를 지정한다. 작업 추적표를 별도 사설 개발 체크아웃에 두는 경우 `$env:IK_TASK_DOCS_ROOT`에 승인된 로컬 체크아웃 루트를 지정한다.
+InvestKitchen 루트에서 [ik](../tools/ik.py)를 실행한다. Windows에서는 `python tools/ik.py`를 `.\ik`로 줄여 쓸 수 있다. K는 이 제품 저장소를 뜻한다. 웹·공통 계약·Desktop·추적표를 같은 checkout에서 조회한다. Python 시험은 준비한 가상환경에서 실행한다.
 
 ```powershell
 .\ik context WEB-01-06          # 읽기 전용 요약
-.\ik context WEB-01-06 --start  # 수정 전 두 저장소의 기준 저장
+.\ik context WEB-01-06 --start  # 수정 전 제품 저장소의 기준 저장
 .\ik check
 .\ik verify --plan              # 실행할 명령만 확인
 .\ik verify
 .\ik handoff                    # 같은 작업 이어가기
 ```
 
-- 선택한 로컬 문서 루트의 `docs/web-development-tracker.md` 한 행과 선행·계획·Q 사례를 읽는다. `handoff --next WEB-01-06`은 이전 작업의 시험과 다음 목표를 구분한다. 인계 후 새 작업은 `--start` 대신 `--restart`로 단일 로컬 기록(`dist/ik.json`)을 교체한다. 대화 생성·자료 전송·커밋·추적표 쓰기는 하지 않는다.
-- WEB-01-03·06은 시장판 경로를 기본으로 잡는다. 나머지는 추적표 경로가 기본이다. 시작할 때만 `--allow A:apps/web/src/`처럼 파일이나 끝에 /가 있는 폴더를 추가할 수 있다. 범위는 점검용이다. 기존 변경과 겹치거나 범위를 벗어나면 검증을 보류한다. Git이 무시한 파일은 제외한다.
+- 제품 저장소의 `docs/web-development-tracker.md` 한 행과 선행·계획·Q 사례를 읽는다. `handoff --next WEB-01-06`은 이전 작업의 시험과 다음 목표를 구분한다. 인계 후 새 작업은 `--start` 대신 `--restart`로 단일 로컬 기록(`dist/ik.json`)을 교체한다. 대화 생성·자료 전송·커밋·추적표 쓰기는 하지 않는다.
+- WEB-01-03·06은 시장판 경로를 기본으로 잡는다. 나머지는 추적표 경로가 기본이다. 시작할 때만 `--allow K:apps/web/src/`처럼 파일이나 끝에 /가 있는 폴더를 추가할 수 있다. 범위는 점검용이다. 기존 변경과 겹치거나 범위를 벗어나면 검증을 보류한다. Git이 무시한 파일은 제외한다.
 - 위의 Windows 시험 환경을 사용한다. 변경된 웹·공통 클라이언트·시장판 시험 경로에 따라 명령을 고른다. 시장판 작업의 소스 변경이 없으면 기존 회귀 전체를 실행한다. 미등록 경로는 수동 확인한다. 종료 코드 0은 해당 명령 성공이며 새 인수 조건 충족 여부는 별도로 판단한다. 도구 자체 시험은 `python -B -m unittest discover -s tools`로 실행한다.
