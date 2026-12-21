@@ -89,7 +89,7 @@ def context(key, tasks, root):
     if t["evidence"] != "미실시":
         lines.append("기록 " + brief(t["evidence"]))
     indirect = sorted({x for d in t["deps"] for x in tasks[d]["deps"]
-                       if x not in t["deps"] and tasks[x]["status"] != "테스트 통과"})
+                       if x not in t["deps"] and tasks[x]["status"] not in {"테스트 통과", "로컬 통과"}})
     if indirect:
         lines.append("한 단계 위 미완료(참고) " + " ".join(indirect))
     plan = (root / "docs/web-implementation-plan.md").read_text(encoding="utf-8")

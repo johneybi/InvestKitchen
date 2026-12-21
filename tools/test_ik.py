@@ -19,6 +19,8 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(len([key for key in tasks if key.startswith("MONO-")]), 7)
         for key in tasks:
             self.assertIn(key, ik.context(key, tasks, root))
+        mono = {key: dict(task, status="로컬 통과") for key, task in tasks.items() if key.startswith("MONO-")}
+        self.assertNotIn("한 단계 위 미완료", ik.context("MONO-M6", mono, root))
         self.assertIn("재열람 추론 0회", ik.context("WEB-01-06", tasks, root))
         mixed = ik.context("WEB-07-19", tasks, root)
         self.assertIn("#personal-import", mixed)

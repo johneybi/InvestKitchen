@@ -56,7 +56,7 @@ jobs:
       - working-directory: apps/web
         run: npm run build
       - run: python -m pip install -r protocol/v1/deployment/requirements-local-web.txt pytest httpx2
-      - run: python -m pytest protocol/v1/tests/test_local_web.py -q
+      - run: python -m pytest protocol/v1/tests/test_local_web.py protocol/v1/tests/test_web_market_import.py -q
       - run: npm install --prefix dist/windows-web-browser --no-save playwright-core@1.66.0
       - run: node protocol/v1/tests/local_web_headless.mjs (Get-Command python).Source apps/web/dist dist/windows-web-browser/node_modules/playwright-core/index.mjs
       - run: node protocol/v1/tests/web_stage1_headless.mjs (Get-Command python).Source apps/web/dist dist/windows-web-browser/node_modules/playwright-core/index.mjs
