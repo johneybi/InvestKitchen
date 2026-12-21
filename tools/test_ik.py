@@ -52,7 +52,8 @@ class HarnessTest(unittest.TestCase):
         def steps(*paths):
             return [j[0] for j in ik.plan(roots, "WEB-01-06", paths)]
 
-        self.assertEqual(steps(ik.WEB + "src/x"), ["web", "web-check", "web-build", "edge", "stage1"])
+        self.assertEqual(steps(ik.WEB + "tests/x"), ["web", "web-check", "web-build", "edge", "stage1"])
+        self.assertIn("desktop", steps(ik.WEB + "src/App.svelte"))
         self.assertIn("desktop", steps(ik.SHARED + "client.ts"))
         self.assertIn("web", steps(ik.SHARED + "client.ts"))
         self.assertIn("desktop", steps(ik.V1 + "schemas/common.schema.json"))

@@ -190,7 +190,7 @@ def plan(roots, key, paths):
     full = not src and key in MARKET
     contract = any(p.startswith((V1 + "schemas/", V1 + "fixtures/", V1 + "transport/")) for p in src)
     api = full or any(p.startswith(V1) and p != EDGE for p in src)
-    shared = full or contract or any(p.startswith(SHARED) for p in src)
+    shared = full or contract or any(p.startswith((SHARED, WEB + "src/")) for p in src)
     if api:
         if contract:
             tests = [API[2:], "protocol/v1/tests/test_client_schema.py",

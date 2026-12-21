@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "InvestKitchen",
+  "version": "0.1.0",
+  "identifier": "com.investkitchen.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      { "label": "main", "visible": false, "title": "InvestKitchen", "width": 940, "height": 780, "minWidth": 360, "minHeight": 460 }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; form-action 'none'; base-uri 'none'",
+      "capabilities": ["market-edition"]
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico", "icons/icon.png"] }
+}

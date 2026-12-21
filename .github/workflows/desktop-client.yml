@@ -4,18 +4,28 @@ on:
   push:
     paths:
       - 'apps/desktop/**'
+      - 'apps/web/**'
       - 'packages/investkitchen-client/**'
       - 'protocol/v1/schemas/**'
       - 'protocol/v1/fixtures/**'
       - 'protocol/v1/transport/**'
+      - 'protocol/v1/runtime/**'
+      - 'protocol/v1/deployment/local_desktop.py'
+      - 'protocol/v1/deployment/local_web*'
+      - 'protocol/v1/deployment/requirements-local-web.txt'
       - '.github/workflows/desktop-client.yml'
   pull_request:
     paths:
       - 'apps/desktop/**'
+      - 'apps/web/**'
       - 'packages/investkitchen-client/**'
       - 'protocol/v1/schemas/**'
       - 'protocol/v1/fixtures/**'
       - 'protocol/v1/transport/**'
+      - 'protocol/v1/runtime/**'
+      - 'protocol/v1/deployment/local_desktop.py'
+      - 'protocol/v1/deployment/local_web*'
+      - 'protocol/v1/deployment/requirements-local-web.txt'
       - '.github/workflows/desktop-client.yml'
 
 permissions:
@@ -28,28 +38,28 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - id: desktop
-        shell: pwsh
-        run: |
-          if (Test-Path apps/desktop/package.json) {
-            'present=true' >> $env:GITHUB_OUTPUT
-          } else {
-            'Desktop migration pending (MONO-M3)' >> $env:GITHUB_STEP_SUMMARY
-            'present=false' >> $env:GITHUB_OUTPUT
-          }
-      - if: steps.desktop.outputs.present == 'true'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - if: steps.desktop.outputs.present == 'true'
-        working-directory: apps/desktop
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.11'
+      - working-directory: apps/web
         run: npm ci
-      - if: steps.desktop.outputs.present == 'true'
-        working-directory: apps/desktop
-        run: npm run check
-      - if: steps.desktop.outputs.present == 'true'
-        working-directory: apps/desktop
-        run: node --test tests/local-investkitchen-client.test.mjs
-      - if: steps.desktop.outputs.present == 'true'
-        working-directory: apps/desktop
+      - working-directory: apps/web
         run: npm run build
+      - working-directory: apps/desktop
+        run: npm ci
+      - working-directory: apps/desktop
+        run: npm run check
+      - working-directory: apps/desktop
+        run: node --test tests/local-investkitchen-client.test.mjs
+      - working-directory: apps/desktop
+        run: npm run build
+      - run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - working-directory: apps/desktop
+        run: npm run tauri -- build --debug --no-bundle
+      - run: python -m venv .venv
+      - run: .venv/Scripts/python.exe -m pip install -r protocol/v1/deployment/requirements-local-web.txt
+      - run: npm install --prefix dist/windows-web-browser --no-save playwright-core@1.66.0
+      - run: node apps/desktop/tests/native_webview.mjs apps/desktop/src-tauri/target/debug/investkitchen-desktop.exe .venv/Scripts/python.exe dist/windows-web-browser/node_modules/playwright-core/index.mjs

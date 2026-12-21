@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { createApiClient } from '../../../packages/investkitchen-client/apiClient';
-  import type { InvestKitchenSession, SessionCredentials } from '../../../packages/investkitchen-client/apiClient';
+  import type { ApiTransport, InvestKitchenSession, SessionCredentials } from '../../../packages/investkitchen-client/apiClient';
   import type { MarketEdition } from '../../../packages/investkitchen-client/marketEdition';
   import { createBrowserTransport } from './browserTransport';
   import { createExampleTransport } from './exampleTransport';
@@ -18,8 +18,9 @@
   import { isObject } from '../../../packages/investkitchen-client/researchThesis';
   import { setReviewOwner } from './webReviews';
 
-  const example = exampleMode();
-  const api = createApiClient(example ? createExampleTransport() : createBrowserTransport());
+  let { nativeTransport }: { nativeTransport?: ApiTransport } = $props();
+  const example = untrack(() => !nativeTransport && exampleMode());
+  const api = createApiClient(untrack(() => nativeTransport ?? (example ? createExampleTransport() : createBrowserTransport())));
   const entry = location.pathname;
   const defaultDate = example ? exampleDate : marketDate();
   const sessionMessages: Record<string, string> = {
@@ -114,7 +115,7 @@
       }
       if (operation === 'status' || operation === 'login') {
         const connection = await api.health(signal);
-        if (connection.kind !== 'ready' || connection.data.port !== Number(location.port)) {
+        if (connection.kind !== 'ready' || (!nativeTransport && connection.data.port !== Number(location.port))) {
           clearContent();
           health = undefined;
           session = undefined;
@@ -371,7 +372,7 @@
           </section>
         {/if}
       </div>
-      {#if !import.meta.env.DEV}<a class="mode" href={example ? entry : entry + '?mode=example'}>{example ? '제품 모드' : '예시 보기'}</a>{/if}
+      {#if !nativeTransport && !import.meta.env.DEV}<a class="mode" href={example ? entry : entry + '?mode=example'}>{example ? '제품 모드' : '예시 보기'}</a>{/if}
     </header>
 
     <main id="main">
