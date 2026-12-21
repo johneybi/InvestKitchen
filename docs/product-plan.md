@@ -1,5 +1,7 @@
 # InvestKitchen product plan
 
+**제품 저장소 결정 · 2026-12-21**　InvestKitchen은 한 저장소에서 웹 화면, Windows 데스크톱 앱, 로컬 서비스와 공통 계약을 개발한다. 빈 PC에서 이 저장소와 명시한 개발 도구만으로 합성 자료를 이용해 첫 사용 흐름을 재현할 수 있어야 한다. 개인 연구 저장소, 멘토 자료, 공급자 키, NAS 및 클라우드 연결은 선택 사항이다. [전환 범위와 단계별 검증](architecture.md#product-monorepo)
+
 ## 1. 제품 정의
 
 InvestKitchen은 단순 종목 추천기나 시세 조회기가 아니다.
