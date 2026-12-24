@@ -33,7 +33,9 @@ permissions:
 
 jobs:
   desktop-tests:
-    runs-on: windows-latest
+    # WebView2 DevTools initialization fails on the hosted Server 2025 image.
+    # https://github.com/actions/runner-images/issues/14738
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
