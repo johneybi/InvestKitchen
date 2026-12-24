@@ -1,0 +1,21 @@
+{
+  "name": "investkitchen-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "build": "vite build",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "svelte": "5.60.2"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "5.1.1",
+    "svelte-check": "4.7.9",
+    "typescript": "5.8.3",
+    "vite": "6.4.6"
+  }
+}

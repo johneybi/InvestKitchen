@@ -62,7 +62,7 @@ GitHub에서 관리 권한이 있을 때 `main` Ruleset에 PR을 통한 merge와
 
 - InvestKitchen 제품의 기준은 GitHub 제품 main이다. Synology의 사적 개발·보존 Git과
   배포 checkout은 각자의 역할과 이력을 유지한다. 서로 다른 루트 이력을 병합하지 않는다.
-- Invest Analyst 및 homelab-runtime은 독립 저장소다. 공동 작업은 동일한 Issue 또는
+- 제품 웹·Desktop·공통 TypeScript 클라이언트의 신규 수정은 InvestKitchen에서 관리한다. Invest Analyst의 연구·수집·발행 및 homelab-runtime의 운영 코드는 독립 저장소에 유지한다. 외부 연동은 [버전 파일 계약](docs/external-research-contract.md)을 따른다. 공동 작업은 동일한 Issue 또는
   작업 ID(T/WEB ID 등), 저장소별 전체 커밋 SHA, 검증 환경과 결과, 사용자 인수 결과로
   연결한다. 각 저장소의 배포 여부와 운영 검증을 별도로 기록한다.
 - 작업 시작 전 실제 fetch/push 대상, upstream, 원격 main SHA, 사용 중인 worktree와

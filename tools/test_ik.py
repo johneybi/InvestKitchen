@@ -1,7 +1,6 @@
 """Run with python -B -m unittest discover -s tools."""
 import contextlib
 import io
-import os
 import sys
 import tempfile
 import unittest
@@ -14,12 +13,14 @@ import ik
 class HarnessTest(unittest.TestCase):
     def test_live_contract(self):
         root = ik.task_docs_root()
-        if not (root / ik.TRACKER).is_file():
-            self.skipTest("Set IK_TASK_DOCS_ROOT for the private project tracker contract")
+        self.assertTrue((root / ik.TRACKER).is_file())
         tasks = ik.catalog(root)
-        self.assertTrue(tasks)
+        self.assertEqual(len([key for key in tasks if key.startswith("WEB-")]), 90)
+        self.assertEqual(len([key for key in tasks if key.startswith("MONO-")]), 7)
         for key in tasks:
             self.assertIn(key, ik.context(key, tasks, root))
+        mono = {key: dict(task, status="로컬 통과") for key, task in tasks.items() if key.startswith("MONO-")}
+        self.assertNotIn("한 단계 위 미완료", ik.context("MONO-M6", mono, root))
         self.assertIn("재열람 추론 0회", ik.context("WEB-01-06", tasks, root))
         mixed = ik.context("WEB-07-19", tasks, root)
         self.assertIn("#personal-import", mixed)
@@ -37,7 +38,7 @@ class HarnessTest(unittest.TestCase):
             (docs / "web-implementation-plan.md").write_text(
                 '<a id="saved-edition"></a>\nA synthetic saved edition must retain its source on replay.\n', encoding="utf-8")
             (docs / "web-analysis-responses.md").write_text('| Q31 | Synthetic replay |\n', encoding="utf-8")
-            with patch.dict(os.environ, IK_TASK_DOCS_ROOT=str(root)):
+            with patch.object(ik, "ROOT", root):
                 self.assertEqual(ik.task_docs_root(), root.resolve())
                 tasks = ik.catalog(ik.task_docs_root())
                 self.assertIn("Synthetic replay", ik.context("WEB-01-06", tasks, root))
@@ -48,13 +49,17 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(ik.summary(0, "# pass 12\n# skipped 0"), "PASS 12")
 
     def test_selection(self):
-        roots = {"K": Path("k"), "A": Path("a")}
+        roots = {"K": Path("k")}
 
         def steps(*paths):
             return [j[0] for j in ik.plan(roots, "WEB-01-06", paths)]
 
-        self.assertEqual(steps(ik.WEB + "src/x"), ["web", "web-check", "web-build", "edge"])
+        self.assertEqual(steps(ik.WEB + "tests/x"), ["web", "web-check", "web-build", "edge", "stage1"])
+        self.assertIn("desktop", steps(ik.WEB + "src/App.svelte"))
         self.assertIn("desktop", steps(ik.SHARED + "client.ts"))
+        self.assertIn("web", steps(ik.SHARED + "client.ts"))
+        self.assertIn("desktop", steps(ik.V1 + "schemas/common.schema.json"))
+        self.assertIn("web", steps(ik.V1 + "schemas/common.schema.json"))
         self.assertIn("api", steps(ik.SAMPLE))
         self.assertEqual(list(ik.plan(roots, "WEB-07-19", [])), [])
         with self.assertRaises(ValueError):
@@ -75,20 +80,19 @@ class HarnessTest(unittest.TestCase):
     def test_real_git_boundary_and_handoff(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            k, a = root/"Kitchen", root/"Analyst"
-            for folder in (k, a):
-                folder.mkdir()
-                ik.git(folder, "init", "-q")
-                (folder/"old file").write_text("v1")
-                ik.git(folder, "add", ".")
-                self.commit(folder)
-            user = a/"old file"
+            k = root/"Kitchen"
+            k.mkdir()
+            ik.git(k, "init", "-q")
+            (k/"old file").write_text("v1")
+            ik.git(k, "add", ".")
+            self.commit(k)
+            user = k/"old file"
             user.write_text("already dirty")
-            (a/"other file").write_text("untracked before start")
+            (k/"other file").write_text("untracked before start")
             tasks = {key: dict(status="planned", title="Synthetic task", goal="Synthetic acceptance",
                                refs="spec", plan=["test"], deps=[]) for key in ("WEB-01-06", "WEB-01-03")}
             with (patch.object(ik, "ROOT", k), patch.object(ik, "STATE", k/".git/ik.json"),
-                  patch.dict(os.environ, IK_ANALYST=str(a)), patch.object(ik, "catalog", return_value=tasks),
+                  patch.object(ik, "catalog", return_value=tasks),
                   patch.object(ik, "context", return_value="task"), contextlib.redirect_stdout(io.StringIO()) as out):
                 ik.main(["context", "WEB-01-06", "--start"])
                 with self.assertRaises(ValueError):
@@ -96,25 +100,25 @@ class HarnessTest(unittest.TestCase):
                 self.assertEqual(ik.main(["check"]), 0)
                 self.assertEqual(ik.main(["handoff", "--next", "WEB-01-03"]), 0)
                 self.assertIn("미실시", out.getvalue())
-                code = a/"apps/web/src/new view.svelte"
+                code = k/"apps/web/src/new view.svelte"
                 code.parent.mkdir(parents=True)
                 code.write_text("v1")
                 self.assertEqual(ik.main(["check"]), 0)
                 self.assertEqual(ik.main(["verify", "--plan"]), 0)
                 self.assertNotIn("tested", ik.STATE.read_text())
-                with patch.object(ik, "plan", return_value=[("work", a, [sys.executable, "-V"])]):
+                with patch.object(ik, "plan", return_value=[("work", k, [sys.executable, "-V"])]):
                     self.assertEqual(ik.main(["verify"]), 0)
-                ik.git(a, "add", "--", "apps")
-                self.commit(a)
+                ik.git(k, "add", "--", "apps")
+                self.commit(k)
                 self.assertEqual(ik.main(["handoff"]), 0)
                 self.assertNotIn("재검증", out.getvalue())
                 code.write_text("v2")
                 self.assertEqual(ik.main(["handoff"]), 0)
                 self.assertIn("재검증", out.getvalue())
                 user.write_text("changed since start")
-                stray = a/"outside"
+                stray = k/"outside"
                 stray.write_text("new")
-                ik.git(a, "add", "outside")
+                ik.git(k, "add", "outside")
                 self.assertEqual(ik.main(["check"]), 1)
                 self.assertIn("기존 변경과 겹침", out.getvalue())
                 self.assertIn("범위 밖", out.getvalue())

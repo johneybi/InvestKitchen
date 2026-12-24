@@ -1,5 +1,7 @@
 # Windows 로컬 InvestKitchen 연구 서비스
 
+> 기존 Analyst/WSL 로컬 연구 서비스의 호환 연결 안내다. Windows 제품의 독립 사용은 [제품 웹](local-web-windows.ko.md) 및 [Desktop](../apps/desktop/README.md)을 따른다. 외부 연구 자료는 [버전 파일 계약](external-research-contract.md)으로 전달한다.
+
 ## 설치와 실행
 
 Ubuntu WSL2에서 IPv4 루프백만 사용한다. Windows와 WSL에서 같은 주소를 사용하며 `localhost`, LAN 주소, 개발 화면 Origin은 차단한다. `18090`과 `8091`은 각 합성 화면 시험 전용이다. 이 프로필은 Linux 사용자 디렉터리의 쓰기 가능한 SQLite와 제품의 연구 HTTP 핸들러를 사용한다. 운영 HTTP MCP는 기존 HTTPS·OAuth 및 Secure 쿠키를 계속 사용한다. [운영 HTTP MCP](gemini-client-usage.ko.md)

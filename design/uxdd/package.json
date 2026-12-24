@@ -1,0 +1,23 @@
+{
+  "name": "investkitchen-uxdd",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@lucide/svelte": "0.540.0",
+    "svelte": "5.60.2",
+    "wanted-sans": "1.0.3"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "5.1.1",
+    "svelte-check": "4.7.9",
+    "typescript": "5.8.3",
+    "vite": "6.4.6"
+  }
+}

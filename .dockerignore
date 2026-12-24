@@ -14,3 +14,9 @@ protocol/v1/fixtures/generated/
 *.log
 *.pid
 *.sock
+
+# Independent design preview and local frontend build artifacts.
+design/
+**/node_modules/
+**/dist/
+**/target/

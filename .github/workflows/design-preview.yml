@@ -1,0 +1,33 @@
+name: design-preview
+
+on:
+  push:
+    paths:
+      - 'design/uxdd/**'
+      - '.github/workflows/design-preview.yml'
+  pull_request:
+    paths:
+      - 'design/uxdd/**'
+      - '.github/workflows/design-preview.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  design-preview:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - working-directory: design/uxdd
+        run: npm ci
+      - working-directory: design/uxdd
+        run: npm run check
+      - working-directory: design/uxdd
+        run: npm run build
+      - run: npm install --prefix dist/windows-web-browser --no-save playwright-core@1.66.0
+      - run: node design/uxdd/tests/preview.mjs dist/windows-web-browser/node_modules/playwright-core/index.mjs

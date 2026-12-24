@@ -52,9 +52,22 @@ protocol/v1/
   schemas/        protocol contracts
   tests/          synthetic product tests
 
+apps/web/         Windows product web interface
+apps/desktop/     Tauri Windows host and native transport
+packages/investkitchen-client/  shared client contracts
+design/uxdd/      isolated synthetic design preview
+tools/            local task and regression harness
 deploy/synology/  self-hosted Docker deployment templates
 docs/             product and architecture documentation
 ```
+
+## Windows editions
+
+- [Product web instructions](docs/local-web-windows.ko.md)
+- [Native Windows desktop source build](apps/desktop/README.md)
+- [Independent UXDD preview](design/uxdd/README.md)
+- [External research exchange contract](docs/external-research-contract.md)
+- [Monorepo verification and recovery](docs/monorepo-verification.md)
 
 ## Quick start
 

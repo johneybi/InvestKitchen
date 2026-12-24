@@ -2,7 +2,9 @@
 from base64 import b64encode
 from contextlib import closing
 from copy import deepcopy
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -222,3 +224,58 @@ def test_cancel_expiry_and_recover_after_lost_review_update(setup):
         assert result(restarted, cancelled).json() == cancel_result
     with closing(sqlite3.connect(setup[0] / "editions.sqlite")) as db:
         assert db.execute("SELECT count(*) FROM editions").fetchone()[0] == 1
+
+
+def test_external_v1_exchange_uses_only_contract_files(setup):
+    protocol = Path(__file__).resolve().parents[1]
+    supplied = os.environ.get("IK_EXTERNAL_MARKET_DIR")
+    folder = Path(supplied) if supplied else protocol / "tests/fixtures/intraday-edition-ingest"
+    names = ["preopen.json", "intraday.json", "intraday-correction.json"]
+    raw_payloads = [(folder / name).read_bytes() for name in names]
+    if supplied:
+        schema = json.loads((protocol / "schemas/market-edition-ingest.schema.json").read_text(encoding="utf-8"))
+        canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest == {"contract_version": 1, "schema_id": schema["$id"],
+                            "schema_sha256": sha256(canonical).hexdigest(),
+                            "payloads": [{"file": name, "sha256": sha256(raw).hexdigest()}
+                                         for name, raw in zip(names, raw_payloads)]}
+    payloads = [json.loads(raw) for raw in raw_payloads]
+    publisher = "synthetic-exchange"
+    register_publisher(setup[0], {"scope_id": SCOPE, "publisher_id": publisher,
+                                 "public_key": setup[3].public_key().public_bytes_raw().hex(),
+                                 "kinds": ["preopen", "intraday"]})
+
+    def envelope(raw):
+        return signed_file(raw, scope_id=SCOPE, publisher_id=publisher, key=setup[3])
+
+    with client_for(setup) as client:
+        headers = login(client, setup)
+        first = payloads[0]
+        wrong_version = json.dumps({**first, "schema_version": 2}).encode("utf-8")
+        wrong_format = json.dumps({**first, "trade_date": "2026-02-30"}).encode("utf-8")
+        for rejected in (wrong_version, wrong_format):
+            check_error(preview(client, headers, envelope(rejected)), 422, "invalid_schema")
+        check_error(preview(client, headers, {**envelope(raw_payloads[0]), "version": 2}), 400, "invalid_market_file")
+        assert client.get(EDITIONS_PATH, params={**STREAM, "kind": "preopen"}).json()["status"] == "not_published"
+
+        for index, (raw, payload) in enumerate(zip(raw_payloads, payloads)):
+            response = preview(client, headers, envelope(raw))
+            assert response.status_code == 201, response.text
+            review = response.json()
+            receipt = decide(client, headers, review)
+            assert receipt.status_code == 200, receipt.text
+            assert receipt.json()["result"]["revision"] == (2 if index == 2 else 1)
+            assert decide(client, headers, review).json() == receipt.json()
+            original = client.get(f"{EDITIONS_PATH}/{payload['edition_id']}/original").json()
+            assert original["payload_sha256"] == sha256(raw).hexdigest()
+        cookies = client.cookies
+
+    with client_for(setup) as restarted:
+        restarted.cookies.update(cookies)
+        latest = restarted.get(EDITIONS_PATH, params={**STREAM, "kind": "intraday"}).json()
+        assert latest["edition_id"] == payloads[2]["edition_id"]
+        detail = restarted.get(f"{EDITIONS_PATH}/{payloads[2]['edition_id']}").json()
+        assert detail["baseline_edition_id"] == payloads[0]["edition_id"]
+        old = restarted.get(f"{EDITIONS_PATH}/{payloads[1]['edition_id']}").json()
+        assert old["edition_id"] == payloads[1]["edition_id"]

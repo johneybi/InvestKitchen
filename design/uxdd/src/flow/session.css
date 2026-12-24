@@ -1,0 +1,26 @@
+.entry{display:grid;gap:14px;min-width:0;padding:18px 0;margin:4px 0}
+.entry label{display:grid;align-content:start;gap:6px;font-weight:630;font-size:14px;min-width:0}
+.entry .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:12px}
+.entry input,.entry textarea,.entry select,.pick{font:inherit;background:white;color:var(--ink);padding:10px 12px;border:1px solid #bac6d4;border-radius:8px;min-width:0;max-width:100%;font-weight:500}
+.entry input,.entry textarea,.entry select{width:100%}
+.entry textarea{resize:vertical;line-height:1.6}
+.entry :is(input,textarea,select):focus,.pick:focus{outline:2px solid var(--blue);outline-offset:1px}
+.entry .btn,.entry .minor{justify-self:start}
+.entry .buttons,.checkline .buttons{margin:0}
+.pick{font-size:14px;padding:7px 10px}
+.excerpt{white-space:pre-wrap;overflow-wrap:anywhere}
+.contextline{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;margin:14px 0}
+.checkline{border-left:3px solid var(--blue);padding:2px 0 2px 16px;margin:15px 0}
+.checkline p{margin:3px 0}
+.market-info{display:flex;justify-content:space-between;align-items:center;margin:6px 0 14px;gap:10px}
+.market-info small{font-size:14px;color:var(--slate)}
+.market-info .flat{font-weight:650}
+@media(max-width:540px){.market-info small,.market-info .flat{font-size:12px}}
+.talk .flat{font-size:14px}
+.edition-picker{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sub);max-width:100%}
+.entry + .buttons{margin-top:0}
+.talk .reply p{margin-top:8px}
+.talk .bubble,.talk .reply{overflow-wrap:anywhere}
+.talk .badges select{max-width:100%}
+.talk .entry{padding-top:10px}
+main .inner button,aside .sub button{overflow-wrap:anywhere;max-width:100%}
