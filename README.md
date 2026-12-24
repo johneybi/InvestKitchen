@@ -1,8 +1,39 @@
 # InvestKitchen
 
-InvestKitchen is a self-hosted investment decision workspace that keeps **portfolio state, source-backed knowledge, policy, decision history, and reflection** behind a strict runtime boundary while AI clients handle conversation, research, comparison, and explanation.
+**A local-first workspace for evidence-backed investment decisions**
 
-It is not an auto-trading bot. The core idea is to keep facts, external opinions, user policy, decisions, and transactions as different authorities instead of blending them into chat memory.
+InvestKitchen connects market context, source-backed knowledge, portfolio state and user policy with AI-assisted research. A self-hosted runtime maintains the evidence, permissions and review history behind user decisions.
+
+[Product monorepo review · PR #97](https://github.com/johneybi/InvestKitchen/pull/97) · [Architecture](docs/architecture.md) · [Local web guide](docs/local-web-windows.ko.md)
+
+## The product experience
+
+![InvestKitchen UXDD design reference. Market breadth and index trends, related news, a synthetic account panel and conditions to review](docs/images/uxdd-reference.png)
+
+*Design reference from the public monorepo review branch. All market figures, holdings, accounts and news in this preview are synthetic. The UXDD reference is an independent design artifact.*
+
+The design organizes market context, relevant research and account changes so that a user can investigate a decision with its evidence nearby. The current product review implements a shared Web and Tauri Desktop client with separate reviewable runtime operations.
+
+<details>
+<summary>View the verified working product example</summary>
+
+![InvestKitchen product Web example mode. A stored preopen market edition, source information and the chat entry](docs/images/web-example.png)
+
+*Actual built Web client from PR #97 in synthetic example mode. The product UI and the UXDD design reference represent different workstreams.*
+
+[Product source](https://github.com/johneybi/InvestKitchen/tree/feat/product-monorepo/apps/web) · [Local verification record](https://github.com/johneybi/InvestKitchen/blob/feat/product-monorepo/docs/monorepo-verification.md)
+
+</details>
+
+## Design and engineering decisions
+
+My work spans the product’s information architecture, review flows, shared UI and runtime contracts.
+
+- Preserve the source and revision of information so the user can revisit the evidence behind an analysis.
+- Keep portfolio authority, external opinion, user policy, advice, decisions and transactions as distinct runtime records.
+- Route bounded writes through a visible review and explicit approval, followed by a stored read-back.
+
+The Web/Desktop monorepo is available as an open review PR with Web, Desktop, core and design checks passed. The product main and operational deployment follow their own release process.
 
 ## What it provides
 
