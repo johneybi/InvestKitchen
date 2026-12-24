@@ -21,7 +21,7 @@ The design organizes market context, relevant research and account changes so th
 
 *Actual built Web client from PR #97 in synthetic example mode. The product UI and the UXDD design reference represent different workstreams.*
 
-[Product source](https://github.com/johneybi/InvestKitchen/tree/feat/product-monorepo/apps/web) · [Local verification record](https://github.com/johneybi/InvestKitchen/blob/feat/product-monorepo/docs/monorepo-verification.md)
+[Product source](https://github.com/johneybi/InvestKitchen/tree/de0735048d8f06ea074f966eb3180468e213db55/apps/web) · [Local verification record](https://github.com/johneybi/InvestKitchen/blob/de0735048d8f06ea074f966eb3180468e213db55/docs/monorepo-verification.md)
 
 </details>
 
