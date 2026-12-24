@@ -16,7 +16,7 @@ const scratch = await mkdtemp(join(await realpath(tmpdir()), 'ik-native-'));
 const profile = join(scratch, 'profile');
 const signedFile = join(scratch, 'signed.json');
 const password = randomBytes(24).toString('base64url');
-let child, browser, page, servicePort;
+let child, browser, page, servicePort, startupError;
 
 async function freePort() {
   const server = createServer();
@@ -29,25 +29,30 @@ async function freePort() {
 async function launch() {
   const debugPort = await freePort();
   child = spawn(exe, ['--headless-fixture', '--test-profile', profile], {
-    windowsHide: true, stdio: 'ignore', env: {
+    windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: {
       ...process.env, WEBVIEW2_USER_DATA_FOLDER: join(scratch, 'webview'),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort} --remote-debugging-address=127.0.0.1 --disable-background-networking --disable-component-update --disable-sync --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"`,
     },
   });
-  for (let i = 0; i < 120; i++) {
-    if (child.exitCode !== null) throw new Error('Native host exited');
+  startupError = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { startupError = (startupError + chunk).slice(-2000); });
+  const deadline = Date.now() + 60000;
+  let lastError;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Native host exited (${child.exitCode}): ${startupError}`);
     try {
-      const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+      const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(1000) });
       if (response.ok && (await response.json()).some(item => item.type === 'page')) {
-        browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);
+        browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`, { timeout: 10000 });
         page = browser.contexts()[0].pages()[0];
         page.setDefaultTimeout(15000);
         return;
       }
-    } catch {}
+    } catch (error) { lastError = error; }
     await pause(150);
   }
-  throw new Error('Native WebView2 did not become ready');
+  throw new Error(`Native WebView2 did not become ready: ${startupError || lastError?.message || 'no CDP page'}`);
 }
 
 async function ipc(method, path, body = null) {
@@ -74,8 +79,16 @@ async function login(subject = 'local') {
 async function stop() {
   if (!child) return;
   const exit = child.exitCode === null ? once(child, 'exit') : Promise.resolve();
-  try { await page?.evaluate(() => window.__TAURI_INTERNALS__.invoke('fixture_exit')); } catch {}
-  const exited = await Promise.race([exit.then(() => true), pause(5000).then(() => false)]);
+  // If WebView2 never connected, the fixture cannot invoke its exit command.
+  // Keep the startup failure visible while cleaning up this isolated process.
+  if (!page) {
+    if (child.exitCode === null) child.kill();
+    await exit;
+    child = browser = page = undefined;
+    return;
+  }
+  try { await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('fixture_exit')); } catch {}
+  const exited = await Promise.race([exit.then(() => true), pause(15000).then(() => false)]);
   if (!exited) { child.kill(); await exit; throw new Error('Native host failed graceful exit'); }
   await browser?.close().catch(() => {});
   if (servicePort) {
@@ -107,6 +120,7 @@ manifest.write_text(json.dumps(config), encoding='utf-8')
 LocalResearchSessions(root / 'web-sessions.sqlite', read_grants(config['grants'])).set_password('reader', password)
 `;
 
+let failure;
 try {
   await launch();
   await page.getByRole('heading', { name: '처음 사용할 로컬 프로필' }).waitFor();
@@ -192,6 +206,13 @@ try {
   })).status, 403);
   await assert.rejects(ipc('POST', '/api/v1/order', {}));
   console.log('PASS native restart, signed edition, source, read-only scope and route denial');
+} catch (error) {
+  failure = error;
+  throw error;
 } finally {
-  await stop();
+  try { await stop(); }
+  catch (cleanupError) {
+    if (failure) throw new AggregateError([failure, cleanupError], 'Native fixture and cleanup failed');
+    throw cleanupError;
+  }
 }

@@ -47,7 +47,7 @@ def questions(s):
 
 
 def task_docs_root():
-    return ROOT
+    return ROOT.resolve()
 
 
 def catalog(root):
